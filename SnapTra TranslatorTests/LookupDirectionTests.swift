@@ -285,19 +285,355 @@ final class OCRTokenClassifierTests: XCTestCase {
         )
     }
 
-    func testSupportsBidirectionalDetectionForRussianChinese() {
-        let pair = LookupLanguagePair.fixed(sourceIdentifier: "ru", targetIdentifier: "zh-Hans")
-        XCTAssertTrue(LookupLanguagePairResolver.supportsBidirectionalDetection(for: pair))
-    }
-
-    func testSupportsBidirectionalDetectionForEnglishChinese() {
+    func testRouteTargetsConfiguredTargetForThirdLanguage() {
         let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
-        XCTAssertTrue(LookupLanguagePairResolver.supportsBidirectionalDetection(for: pair))
+
+        let result = LookupLanguagePairResolver.route(configured: pair, identifiedSource: "fr")
+
+        XCTAssertEqual(
+            result,
+            LookupLanguagePair.fixed(sourceIdentifier: "fr", targetIdentifier: "zh-Hans")
+        )
     }
 
-    func testSupportsBidirectionalDetectionReturnsFalseForSameScript() {
+    func testRouteReversesSameScriptTargetLanguage() {
         let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "fr")
-        XCTAssertFalse(LookupLanguagePairResolver.supportsBidirectionalDetection(for: pair))
+
+        let result = LookupLanguagePairResolver.route(configured: pair, identifiedSource: "fr")
+
+        XCTAssertEqual(
+            result,
+            LookupLanguagePair.fixed(sourceIdentifier: "fr", targetIdentifier: "en")
+        )
+    }
+
+    func testRouteTargetsNonChineseConfiguredTargetForThirdLanguage() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "zh-Hans", targetIdentifier: "en")
+
+        let result = LookupLanguagePairResolver.route(configured: pair, identifiedSource: "ja")
+
+        XCTAssertEqual(
+            result,
+            LookupLanguagePair.fixed(sourceIdentifier: "ja", targetIdentifier: "en")
+        )
+    }
+
+    func testRoutePreservesConfiguredIdentifierOnLanguageMatch() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en-US", targetIdentifier: "zh-Hans")
+
+        let result = LookupLanguagePairResolver.route(configured: pair, identifiedSource: "en")
+
+        XCTAssertEqual(result, pair)
+    }
+
+    func testRouteDistinguishesChineseVariants() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+
+        let result = LookupLanguagePairResolver.route(configured: pair, identifiedSource: "zh-Hant")
+
+        XCTAssertEqual(
+            result,
+            LookupLanguagePair.fixed(sourceIdentifier: "zh-Hant", targetIdentifier: "zh-Hans")
+        )
+    }
+
+    func testRouteKeepsConfiguredPairWhenLanguageIsUnknown() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+
+        XCTAssertEqual(LookupLanguagePairResolver.route(configured: pair, identifiedSource: nil), pair)
+        XCTAssertEqual(LookupLanguagePairResolver.route(configured: pair, identifiedSource: "und"), pair)
+    }
+
+    // MARK: - Detected Source Language Tests
+
+    func testResolverUsesDetectedThirdLanguageWithoutRelyingOnScriptDifference() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "fr")
+
+        let result = LookupLanguagePairResolver.resolve(
+            configuredPair: pair,
+            observedText: "La bibliothèque ferme à dix-huit heures.",
+            bidirectionalEnabled: true,
+            hypotheses: { _ in [.init(languageIdentifier: "fr", confidence: 1)] }
+        )
+
+        XCTAssertEqual(
+            result,
+            LookupLanguagePair.fixed(sourceIdentifier: "fr", targetIdentifier: "en")
+        )
+    }
+
+    func testResolverTargetsConfiguredTargetForDetectedThirdLanguage() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+
+        let result = LookupLanguagePairResolver.resolve(
+            configuredPair: pair,
+            observedText: "Die Bibliothek ist heute geschlossen.",
+            bidirectionalEnabled: true,
+            hypotheses: { _ in [.init(languageIdentifier: "de", confidence: 1)] }
+        )
+
+        XCTAssertEqual(
+            result,
+            LookupLanguagePair.fixed(sourceIdentifier: "de", targetIdentifier: "zh-Hans")
+        )
+    }
+
+    func testResolverFallsBackToConfiguredSourceForAmbiguousShortWord() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+
+        let result = LookupLanguagePairResolver.resolve(
+            configuredPair: pair,
+            observedText: "Gift",
+            bidirectionalEnabled: true,
+            hypotheses: { _ in
+                [
+                    .init(languageIdentifier: "sv", confidence: 0.328),
+                    .init(languageIdentifier: "en", confidence: 0.116),
+                ]
+            }
+        )
+
+        XCTAssertEqual(result, pair)
+    }
+
+    func testResolverUsesContextForConfusableShortWord() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+
+        let result = LookupLanguagePairResolver.resolve(
+            configuredPair: pair,
+            observedText: "pain",
+            contextText: "La douleur est une sensation désagréable.",
+            bidirectionalEnabled: true,
+            hypotheses: { text in
+                if text.contains("douleur") {
+                    return [.init(languageIdentifier: "fr", confidence: 1)]
+                }
+                return [
+                    .init(languageIdentifier: "en", confidence: 0.804),
+                    .init(languageIdentifier: "fr", confidence: 0.023),
+                ]
+            }
+        )
+
+        XCTAssertEqual(
+            result,
+            LookupLanguagePair.fixed(sourceIdentifier: "fr", targetIdentifier: "zh-Hans")
+        )
+    }
+
+    func testResolverDoesNotApplyLatinContextToAHanWord() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+
+        let result = LookupLanguagePairResolver.resolve(
+            configuredPair: pair,
+            observedText: "中文",
+            contextText: "This line is mostly English with one Chinese word.",
+            bidirectionalEnabled: true,
+            hypotheses: { text in
+                if text.contains("English") {
+                    return [.init(languageIdentifier: "en", confidence: 1)]
+                }
+                return [
+                    .init(languageIdentifier: "zh-Hans", confidence: 0.47),
+                    .init(languageIdentifier: "zh-Hant", confidence: 0.379),
+                    .init(languageIdentifier: "ja", confidence: 0.151),
+                ]
+            }
+        )
+
+        XCTAssertEqual(
+            result,
+            LookupLanguagePair.fixed(sourceIdentifier: "zh-Hans", targetIdentifier: "en")
+        )
+    }
+
+    func testResolverIdentifiesKanaAsJapaneseWithoutHypotheses() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+
+        let result = LookupLanguagePairResolver.resolve(
+            configuredPair: pair,
+            observedText: "こんにちは",
+            bidirectionalEnabled: true,
+            hypotheses: { _ in [] }
+        )
+
+        XCTAssertEqual(
+            result,
+            LookupLanguagePair.fixed(sourceIdentifier: "ja", targetIdentifier: "zh-Hans")
+        )
+    }
+
+    func testResolverUsesKanaContextForHanWord() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+
+        let result = LookupLanguagePairResolver.resolve(
+            configuredPair: pair,
+            observedText: "図書館",
+            contextText: "図書館は静かです。",
+            bidirectionalEnabled: true,
+            hypotheses: { text in
+                if text.contains("静か") {
+                    return [.init(languageIdentifier: "ja", confidence: 1)]
+                }
+                return [.init(languageIdentifier: "ja", confidence: 1)]
+            }
+        )
+
+        XCTAssertEqual(
+            result,
+            LookupLanguagePair.fixed(sourceIdentifier: "ja", targetIdentifier: "zh-Hans")
+        )
+    }
+
+    func testResolverPrefersConfiguredChineseVariantForSharedCharacters() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+
+        let result = LookupLanguagePairResolver.resolve(
+            configuredPair: pair,
+            observedText: "你好",
+            bidirectionalEnabled: true,
+            hypotheses: { _ in
+                [
+                    .init(languageIdentifier: "zh-Hant", confidence: 0.804),
+                    .init(languageIdentifier: "zh-Hans", confidence: 0.196),
+                ]
+            }
+        )
+
+        XCTAssertEqual(
+            result,
+            LookupLanguagePair.fixed(sourceIdentifier: "zh-Hans", targetIdentifier: "en")
+        )
+    }
+
+    func testResolverAcceptsClearTraditionalChinese() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+
+        let result = LookupLanguagePairResolver.resolve(
+            configuredPair: pair,
+            observedText: "這間圖書館今天沒有開放。",
+            bidirectionalEnabled: true,
+            hypotheses: { _ in
+                [
+                    .init(languageIdentifier: "zh-Hant", confidence: 1),
+                    .init(languageIdentifier: "zh-Hans", confidence: 0),
+                ]
+            }
+        )
+
+        XCTAssertEqual(
+            result,
+            LookupLanguagePair.fixed(sourceIdentifier: "zh-Hant", targetIdentifier: "zh-Hans")
+        )
+    }
+
+    func testResolverDoesNotClaimJapaneseForAmbiguousHanOnlyWord() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+
+        let result = LookupLanguagePairResolver.resolve(
+            configuredPair: pair,
+            observedText: "東京",
+            bidirectionalEnabled: true,
+            hypotheses: { _ in
+                [
+                    .init(languageIdentifier: "ja", confidence: 0.907),
+                    .init(languageIdentifier: "zh-Hant", confidence: 0.093),
+                ]
+            }
+        )
+
+        XCTAssertEqual(
+            result,
+            LookupLanguagePair.fixed(sourceIdentifier: "zh-Hans", targetIdentifier: "en")
+        )
+    }
+
+    func testResolverIdentifiesClearJapaneseHanWord() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+
+        let result = LookupLanguagePairResolver.resolve(
+            configuredPair: pair,
+            observedText: "図書館",
+            bidirectionalEnabled: true,
+            hypotheses: { _ in [.init(languageIdentifier: "ja", confidence: 1)] }
+        )
+
+        XCTAssertEqual(
+            result,
+            LookupLanguagePair.fixed(sourceIdentifier: "ja", targetIdentifier: "zh-Hans")
+        )
+    }
+
+    func testResolverUsesConfiguredCyrillicLanguageForAmbiguousWord() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "ru", targetIdentifier: "zh-Hans")
+
+        let result = LookupLanguagePairResolver.resolve(
+            configuredPair: pair,
+            observedText: "библиотека",
+            bidirectionalEnabled: true,
+            hypotheses: { _ in
+                [
+                    .init(languageIdentifier: "bg", confidence: 0.823),
+                    .init(languageIdentifier: "ru", confidence: 0.142),
+                ]
+            }
+        )
+
+        XCTAssertEqual(result, pair)
+    }
+
+    func testResolverHonorsScriptCompatibleHintForConfusableWord() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+
+        let result = LookupLanguagePairResolver.resolve(
+            configuredPair: pair,
+            observedText: "pain",
+            languageHint: "fr",
+            bidirectionalEnabled: true,
+            hypotheses: { _ in
+                [
+                    .init(languageIdentifier: "en", confidence: 0.804),
+                    .init(languageIdentifier: "fi", confidence: 0.073),
+                ]
+            }
+        )
+
+        XCTAssertEqual(
+            result,
+            LookupLanguagePair.fixed(sourceIdentifier: "fr", targetIdentifier: "zh-Hans")
+        )
+    }
+
+    func testResolverRejectsHintFromAnotherScript() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+
+        let result = LookupLanguagePairResolver.resolve(
+            configuredPair: pair,
+            observedText: "plain",
+            languageHint: "zh-Hans",
+            bidirectionalEnabled: true,
+            hypotheses: { _ in [] }
+        )
+
+        XCTAssertEqual(result, pair)
+    }
+
+    func testResolverFiltersNoiseBeforeIdentification() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+        var observedSamples: [String] = []
+
+        _ = LookupLanguagePairResolver.resolve(
+            configuredPair: pair,
+            observedText: "@reader 查看 https://example.com 第 2026 页",
+            bidirectionalEnabled: true,
+            hypotheses: { text in
+                observedSamples.append(text)
+                return [.init(languageIdentifier: "zh-Hans", confidence: 1)]
+            }
+        )
+
+        XCTAssertFalse(observedSamples.contains { $0.contains("example.com") })
+        XCTAssertFalse(observedSamples.contains { $0.contains("@reader") })
     }
 
     // MARK: - Script Family Detection Tests

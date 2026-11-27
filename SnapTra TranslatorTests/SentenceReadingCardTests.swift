@@ -100,14 +100,87 @@ final class SentenceReadingCardTests: XCTestCase {
             sourceLanguageIdentifier: "zh-Hans", selectedTargetLanguageIdentifier: "en"
         )
         let pair = LookupLanguagePair(sourceIdentifier: "zh-Hans", targetIdentifier: "en")
-        XCTAssertEqual(paragraph.wordLanguagePair(for: "use", from: .translation, bidirectional: false), pair.reversed())
-        XCTAssertEqual(paragraph.wordLanguagePair(for: "使用", from: .original, bidirectional: false), pair)
-        XCTAssertEqual(paragraph.wordLanguagePair(for: "Antigravity", from: .original, bidirectional: true), pair.reversed())
+        let configuredPair = LookupLanguagePair(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+        XCTAssertEqual(
+            paragraph.wordLanguagePair(
+                for: "use", from: .translation, configuredPair: configuredPair, bidirectional: false
+            ),
+            pair.reversed()
+        )
+        XCTAssertEqual(
+            paragraph.wordLanguagePair(
+                for: "使用", from: .original, configuredPair: configuredPair, bidirectional: false
+            ),
+            pair
+        )
+        XCTAssertEqual(
+            paragraph.wordLanguagePair(
+                for: "Antigravity", from: .original, configuredPair: configuredPair, bidirectional: true
+            ),
+            pair.reversed()
+        )
+    }
+
+    func testReadingCardWordDirectionUsesGlobalPairInsteadOfTheCardsCurrentDirection() {
+        let paragraph = ParagraphOverlayContent(
+            originalText: "La bibliothèque ferme à dix-huit heures.",
+            translationState: .ready("图书馆下午六点关门。"),
+            sourceLanguageIdentifier: "fr",
+            selectedTargetLanguageIdentifier: "zh-Hans"
+        )
+        let configuredPair = LookupLanguagePair(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+
+        XCTAssertEqual(
+            paragraph.wordLanguagePair(
+                for: "中文", from: .translation, configuredPair: configuredPair, bidirectional: true
+            ),
+            LookupLanguagePair(sourceIdentifier: "zh-Hans", targetIdentifier: "en")
+        )
+        XCTAssertEqual(
+            paragraph.wordLanguagePair(
+                for: "bibliothèque", from: .original, configuredPair: configuredPair, bidirectional: true
+            ),
+            LookupLanguagePair(sourceIdentifier: "fr", targetIdentifier: "zh-Hans")
+        )
+    }
+
+    func testEditingOriginalTextInvalidatesTheResolvedDirection() {
+        do {
+            let model = try makeModel()
+            defer { model.dismissOverlay() }
+            let paragraph = ParagraphOverlayContent(
+                originalText: "朋友们在讨论黑色星期五。",
+                translationState: .ready("Friends are discussing Black Friday."),
+                sourceLanguageIdentifier: "zh-Hans",
+                selectedTargetLanguageIdentifier: "en"
+            )
+            let screen = NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1200, height: 800)
+            model.overlayState = .paragraphLoading
+            model.updateOverlay(
+                state: .paragraphResult(paragraph),
+                anchor: CGPoint(x: screen.midX, y: screen.midY)
+            )
+
+            model.updateParagraphOriginalText("La bibliothèque ferme à dix-huit heures.")
+
+            guard case .paragraphResult(let updated) = model.overlayState else {
+                XCTFail("Expected a paragraph result")
+                return
+            }
+            XCTAssertNil(updated.sourceLanguageIdentifier)
+            XCTAssertNil(updated.selectedTargetLanguageIdentifier)
+            XCTAssertTrue(updated.languageOptions.isEmpty)
+        } catch {
+            XCTFail("Failed to create model: \(error)")
+        }
     }
 
     func testLookingUpWordsInAReadingCardKeepsItsTranslationAndDismissesInOrder() async throws {
         let model = try makeModel()
         defer { model.dismissOverlay() }
+        model.settings.sourceLanguage = "en"
+        model.settings.targetLanguage = "zh-Hans"
+        model.settings.bidirectionalTranslationEnabled = true
         model.settings.continuousTranslation = false
         model.settings.playWordPronunciation = false
         model.settings.copyWord = false

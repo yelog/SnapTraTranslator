@@ -63,6 +63,15 @@ final class OCRParagraphGroupingTests: XCTestCase {
         XCTAssertTrue(tokens.contains("test"))
     }
 
+    func testTokenTextsKeepsAccentedLatinWordsIntact() {
+        XCTAssertEqual(OCRService.tokenTexts(in: "café"), ["café"])
+        XCTAssertEqual(OCRService.tokenTexts(in: "bibliothèque"), ["bibliothèque"])
+        XCTAssertEqual(OCRService.tokenTexts(in: "mañana"), ["mañana"])
+        XCTAssertEqual(OCRService.tokenTexts(in: "über"), ["über"])
+        XCTAssertEqual(OCRService.tokenTexts(in: "cafe\u{301}"), ["cafe\u{301}"])
+        XCTAssertEqual(OCRService.tokenTexts(in: "Café", language: "en"), ["Café"])
+    }
+
     func testTokenTextsSplitsHyphenatedEnglishKeys() {
         let tokens = OCRService.tokenTexts(in: "embedding-dimension:")
 

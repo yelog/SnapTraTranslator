@@ -197,17 +197,31 @@ struct ParagraphOverlayContent: Equatable {
         serviceResults.count + (showsNativeTranslation ? 1 : 0) > 1
     }
 
-    func wordLanguagePair(for word: String, from origin: ParagraphWordOrigin, bidirectional: Bool) -> LookupLanguagePair? {
+    func wordLanguagePair(
+        for word: String,
+        from origin: ParagraphWordOrigin,
+        configuredPair: LookupLanguagePair,
+        bidirectional: Bool
+    ) -> LookupLanguagePair? {
         guard let sourceLanguageIdentifier, let selectedTargetLanguageIdentifier else { return nil }
+
+        if bidirectional {
+            let clickedLanguageIdentifier = origin == .translation
+                ? selectedTargetLanguageIdentifier
+                : sourceLanguageIdentifier
+            return LookupLanguagePairResolver.resolve(
+                configuredPair: configuredPair,
+                observedText: word,
+                languageHint: clickedLanguageIdentifier,
+                bidirectionalEnabled: true
+            )
+        }
+
         let pair = LookupLanguagePair(
             sourceIdentifier: sourceLanguageIdentifier,
             targetIdentifier: selectedTargetLanguageIdentifier
         )
-        return LookupLanguagePairResolver.resolve(
-            configuredPair: origin == .translation ? pair.reversed() : pair,
-            observedText: word,
-            bidirectionalEnabled: bidirectional
-        )
+        return origin == .translation ? pair.reversed() : pair
     }
 
     init(
@@ -514,6 +528,7 @@ enum PersistentOverlayApplicationActivationPolicy {
 
 private struct OcrWordCandidate: Sendable {
     let text: String
+    let contextText: String?
     let captureRect: CGRect
     let wordBoxes: [CGRect]
 }
@@ -1485,6 +1500,7 @@ final class AppModel: ObservableObject {
             return .word(
                 OcrWordCandidate(
                     text: selected.text,
+                    contextText: selected.contextText,
                     captureRect: capture.region.rect,
                     wordBoxes: wordBoxes
                 )
@@ -1554,7 +1570,10 @@ final class AppModel: ObservableObject {
             }
             await performWordLookup(
                 word: candidate.text,
-                languagePair: resolveLookupLanguagePair(for: candidate.text),
+                languagePair: resolveLookupLanguagePair(
+                    for: candidate.text,
+                    contextText: candidate.contextText
+                ),
                 lookupID: request.lookupID,
                 anchor: request.mouseLocation
             )
@@ -1576,7 +1595,10 @@ final class AppModel: ObservableObject {
               !selectedTextReplacementCoordinator.isBusy,
               case .paragraphResult(let paragraph) = overlayState,
               let languagePair = paragraph.wordLanguagePair(
-                  for: word, from: origin, bidirectional: settings.bidirectionalTranslationEnabled
+                  for: word,
+                  from: origin,
+                  configuredPair: configuredLanguagePair(),
+                  bidirectional: settings.bidirectionalTranslationEnabled
               ) else { return }
 
         cancelParagraphWordLookup()
@@ -2465,6 +2487,9 @@ final class AppModel: ObservableObject {
         updateParagraphOverlayContentIgnoringLookup(anchor: overlayAnchor) { content in
             content.originalText = text
             content.isManualInputFallback = true
+            content.sourceLanguageIdentifier = nil
+            content.selectedTargetLanguageIdentifier = nil
+            content.languageOptions = []
         }
     }
 
@@ -3023,10 +3048,7 @@ final class AppModel: ObservableObject {
 
     private func resolveManualImageTranslationLanguagePair(from image: CGImage) async -> LookupLanguagePair {
         let configuredPair = configuredLanguagePair()
-        guard settings.bidirectionalTranslationEnabled,
-              LookupLanguagePairResolver.supportsBidirectionalDetection(for: configuredPair) else {
-            return configuredPair
-        }
+        guard settings.bidirectionalTranslationEnabled else { return configuredPair }
 
         do {
             let (_, lines) = try await ocrService.recognizeParagraphsWithRawLines(
@@ -3750,10 +3772,16 @@ final class AppModel: ObservableObject {
         )
     }
 
-    private func resolveLookupLanguagePair(for observedText: String) -> LookupLanguagePair {
+    private func resolveLookupLanguagePair(
+        for observedText: String,
+        contextText: String? = nil,
+        languageHint: String? = nil
+    ) -> LookupLanguagePair {
         LookupLanguagePairResolver.resolve(
             configuredPair: configuredLanguagePair(),
             observedText: observedText,
+            contextText: contextText,
+            languageHint: languageHint,
             bidirectionalEnabled: settings.bidirectionalTranslationEnabled
         )
     }
@@ -3771,8 +3799,7 @@ final class AppModel: ObservableObject {
     }
 
     private func paragraphLanguageOptions(for pair: LookupLanguagePair) -> [ParagraphTranslationLanguageOption] {
-        guard settings.bidirectionalTranslationEnabled,
-              LookupLanguagePairResolver.supportsBidirectionalDetection(for: configuredLanguagePair()) else {
+        guard settings.bidirectionalTranslationEnabled, !pair.isSameLanguage else {
             return []
         }
 
@@ -3803,8 +3830,7 @@ final class AppModel: ObservableObject {
         let pair = configuredLanguagePair()
         var pairs = [pair]
 
-        if settings.bidirectionalTranslationEnabled,
-           LookupLanguagePairResolver.supportsBidirectionalDetection(for: pair) {
+        if settings.bidirectionalTranslationEnabled, !pair.isSameLanguage {
             pairs.append(pair.reversed())
         }
 

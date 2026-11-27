@@ -414,6 +414,15 @@ final class OCRVisionIntegrationTests: XCTestCase {
         assertRecognizedHello(observations)
     }
 
+    func testVisionRecognizedWordCarriesItsLineContext() async throws {
+        let words = try await OCRService().recognizeWords(in: makeTextImage(), language: "en")
+        let hello = try XCTUnwrap(words.first { $0.text.lowercased() == "hello" })
+        let context = try XCTUnwrap(hello.contextText).lowercased()
+
+        XCTAssertTrue(context.contains("hello"))
+        XCTAssertTrue(context.contains("translation"))
+    }
+
     private func makeTextImage() throws -> CGImage {
         let context = try XCTUnwrap(CGContext(
             data: nil, width: 900, height: 140, bitsPerComponent: 8, bytesPerRow: 0,

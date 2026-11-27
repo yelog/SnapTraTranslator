@@ -8,6 +8,7 @@ import Vision
 struct RecognizedWord: Equatable {
     var text: String
     var boundingBox: CGRect
+    var contextText: String? = nil
 }
 
 struct RecognizedTextLine: Equatable {
@@ -208,7 +209,8 @@ final class OCRService {
             words.append(contentsOf: recognizedWords(
                 from: observation,
                 candidate: candidate,
-                refinedRanges: refinedRanges
+                refinedRanges: refinedRanges,
+                contextText: text
             ))
         }
         return words
@@ -217,7 +219,8 @@ final class OCRService {
     nonisolated private static func recognizedWords(
         from observation: VNRecognizedTextObservation,
         candidate: VNRecognizedText,
-        refinedRanges: [Range<String.Index>]
+        refinedRanges: [Range<String.Index>],
+        contextText: String
     ) -> [RecognizedWord] {
         let text = candidate.string
         let textBoundingBox = observation.boundingBox
@@ -245,7 +248,11 @@ final class OCRService {
             print("[OCR]   '\(substring)' box: x=\(String(format: "%.4f", boundingBox.minX)), w=\(String(format: "%.4f", boundingBox.width))")
             #endif
 
-            return RecognizedWord(text: String(substring), boundingBox: boundingBox)
+            return RecognizedWord(
+                text: String(substring),
+                boundingBox: boundingBox,
+                contextText: contextText
+            )
         }
     }
 
@@ -449,8 +456,6 @@ final class OCRService {
         }
     }
 
-    // 只包含英语字母，数字和其他符号都作为分隔符
-    nonisolated private static let tokenCharacterSet = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
     nonisolated private static let letterSet = CharacterSet.letters
 
     nonisolated static func tokenTexts(in text: String, language: String? = nil) -> [String] {
@@ -592,7 +597,7 @@ final class OCRService {
             return .han
         }
 
-        if isTokenCharacter(character) {
+        if isLatinLetter(character) {
             return .latin
         }
 
@@ -613,7 +618,7 @@ final class OCRService {
             let currentCharacter = token[index]
             let nextCharacter = position + 1 < indices.count ? token[indices[position + 1]] : nil
 
-            if isTokenCharacter(currentCharacter) {
+            if isLatinLetter(currentCharacter) {
                 if tokenStart == nil {
                     tokenStart = index
                 } else if let previousCharacter, shouldSplitCamelCase(previous: previousCharacter, current: currentCharacter, next: nextCharacter) {
@@ -790,8 +795,27 @@ final class OCRService {
             && abs(lhs.size.height - rhs.size.height) <= tolerance
     }
 
-    nonisolated private static func isTokenCharacter(_ character: Character) -> Bool {
-        character.unicodeScalars.contains { tokenCharacterSet.contains($0) }
+    nonisolated private static func isLatinLetter(_ character: Character) -> Bool {
+        character.unicodeScalars.contains(where: isLatinScalar)
+    }
+
+    nonisolated private static func isLatinScalar(_ scalar: Unicode.Scalar) -> Bool {
+        guard scalar.properties.isAlphabetic else { return false }
+
+        let cp = scalar.value
+        return (0x0041...0x005A).contains(cp)
+            || (0x0061...0x007A).contains(cp)
+            || (0x00C0...0x00D6).contains(cp)
+            || (0x00D8...0x00F6).contains(cp)
+            || (0x00F8...0x00FF).contains(cp)
+            || (0x0100...0x017F).contains(cp)
+            || (0x0180...0x024F).contains(cp)
+            || (0x1E00...0x1EFF).contains(cp)
+            || (0x2C60...0x2C7F).contains(cp)
+            || (0xA720...0xA7FF).contains(cp)
+            || (0xAB30...0xAB6F).contains(cp)
+            || (0xFF21...0xFF3A).contains(cp)
+            || (0xFF41...0xFF5A).contains(cp)
     }
 
 
@@ -832,7 +856,7 @@ final class OCRService {
             if scalar.properties.isIdeographic {
                 hasHan = true
             }
-            if tokenCharacterSet.contains(scalar) {
+            if isLatinScalar(scalar) {
                 hasLatin = true
             }
             if hasHan && hasLatin {
