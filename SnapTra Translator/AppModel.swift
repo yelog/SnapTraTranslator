@@ -2097,6 +2097,7 @@ final class AppModel: ObservableObject {
 
                 let structure = ParagraphTextStructure.fromRecognizedLines(paragraph.lines)
                 let translationText = structure.renderedText
+                let llmTranslationText = structure.linePreservingText
                 let initialContent = ParagraphOverlayContent(
                     originalText: paragraph.text,
                     ocrStructure: structure,
@@ -2130,6 +2131,7 @@ final class AppModel: ObservableObject {
 
                 async let thirdPartyTranslations: Void = performThirdPartySentenceTranslations(
                     text: translationText,
+                    llmText: llmTranslationText,
                     sourceLanguage: languagePair.sourceIdentifier,
                     targetLanguage: languagePair.targetIdentifier,
                     enabledServices: enabledServices,
@@ -2242,6 +2244,7 @@ final class AppModel: ObservableObject {
             let readingLines = OCRService.mergeHorizontallyAdjacentLineFragments(in: lines)
             let structure = ParagraphTextStructure.fromRecognizedLines(readingLines)
             let translationText = structure.renderedText
+            let llmTranslationText = structure.linePreservingText
             let initialContent = ParagraphOverlayContent(
                 originalText: text,
                 ocrStructure: structure,
@@ -2276,6 +2279,7 @@ final class AppModel: ObservableObject {
             Task {
                 await performThirdPartySentenceTranslations(
                     text: translationText,
+                    llmText: llmTranslationText,
                     sourceLanguage: languagePair.sourceIdentifier,
                     targetLanguage: languagePair.targetIdentifier,
                     enabledServices: enabledServices,
@@ -2812,11 +2816,13 @@ final class AppModel: ObservableObject {
         }
 
         let translationText = ocrStructure?.renderedText ?? originalText
+        let llmTranslationText = ocrStructure?.linePreservingText ?? originalText
         paragraphTranslationTask = Task { [weak self] in
             guard let self else { return }
 
             async let thirdPartyTranslations: Void = self.performThirdPartySentenceTranslations(
                 text: translationText,
+                llmText: llmTranslationText,
                 sourceLanguage: languagePair.sourceIdentifier,
                 targetLanguage: languagePair.targetIdentifier,
                 enabledServices: enabledServices,
@@ -2860,6 +2866,7 @@ final class AppModel: ObservableObject {
 
     private func performThirdPartySentenceTranslations(
         text: String,
+        llmText: String? = nil,
         sourceLanguage: String,
         targetLanguage: String,
         enabledServices: [SentenceTranslationSource],
@@ -2873,13 +2880,17 @@ final class AppModel: ObservableObject {
                 let llmConfiguration = service.type.isLLMProvider
                     ? settings.llmProviderConfiguration(for: service.type)
                     : nil
+                let translationInput = service.type.translationInput(
+                    structuredText: text,
+                    linePreservingText: llmText ?? text
+                )
                 group.addTask {
                     let start = Date()
                     do {
                         let result: String?
                         if service.type.isLLMProvider {
                             result = try await self.sentenceTranslationService.translateStreaming(
-                                text: text,
+                                text: translationInput,
                                 provider: service.type,
                                 sourceLanguage: sourceLanguage,
                                 targetLanguage: targetLanguage,
@@ -2898,7 +2909,7 @@ final class AppModel: ObservableObject {
                             )
                         } else {
                             result = try await self.sentenceTranslationService.translate(
-                                text: text,
+                                text: translationInput,
                                 provider: service.type,
                                 sourceLanguage: sourceLanguage,
                                 targetLanguage: targetLanguage,

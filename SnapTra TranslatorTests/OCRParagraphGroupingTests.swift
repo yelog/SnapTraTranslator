@@ -326,9 +326,53 @@ final class OCRParagraphGroupingTests: XCTestCase {
         XCTAssertEqual(paragraph.text, lines.map(\.text).joined(separator: "\n"))
         XCTAssertEqual(input.translatableTexts, [sentence])
         XCTAssertEqual(input.renderedText, sentence)
+        XCTAssertEqual(input.linePreservingText, lines.map(\.text).joined(separator: "\n"))
 
         let manualLines = OCRService.mergeHorizontallyAdjacentLineFragments(in: lines.reversed())
         XCTAssertEqual(ParagraphTextStructure.fromRecognizedLines(manualLines), input)
+    }
+
+    func testLinePreservingTextKeepsBylineAndBodyOnSeparateLinesForLLMInput() {
+        let lines = [
+            line("maki @makizuto · 2h", at: 0.905, width: 0.26),
+            line("yessir, turning random ideas into products is peak", at: 0.834, width: 0.53),
+        ]
+        let structure = ParagraphTextStructure.fromRecognizedLines(lines)
+
+        XCTAssertEqual(structure.translatableTexts, [
+            "maki @makizuto · 2h yessir, turning random ideas into products is peak",
+        ])
+        XCTAssertEqual(
+            structure.linePreservingText,
+            "maki @makizuto · 2h\nyessir, turning random ideas into products is peak"
+        )
+    }
+
+    func testLLMProvidersUseLinePreservingInputWhileClassicProvidersKeepStructuredText() {
+        let structured = "maki @makizuto · 2h yessir"
+        let linePreserving = "maki @makizuto · 2h\nyessir"
+
+        XCTAssertEqual(
+            SentenceTranslationSource.SourceType.omlx.translationInput(
+                structuredText: structured,
+                linePreservingText: linePreserving
+            ),
+            linePreserving
+        )
+        XCTAssertEqual(
+            SentenceTranslationSource.SourceType.youdao.translationInput(
+                structuredText: structured,
+                linePreservingText: linePreserving
+            ),
+            structured
+        )
+        XCTAssertEqual(
+            SentenceTranslationSource.SourceType.native.translationInput(
+                structuredText: structured,
+                linePreservingText: linePreserving
+            ),
+            structured
+        )
     }
 
     func testOCRHeadingParagraphBreaksAndWrappedListsKeepTheirBoundaries() {

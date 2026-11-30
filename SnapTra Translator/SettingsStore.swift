@@ -247,6 +247,13 @@ extension SentenceTranslationSource.SourceType {
         Self.llmProviderTypes.contains(self)
     }
 
+    /// LLM providers can interpret the original OCR line layout as structural
+    /// evidence. Other providers have no instruction channel, so they keep the
+    /// app's pre-merged structured text.
+    func translationInput(structuredText: String, linePreservingText: String) -> String {
+        isLLMProvider ? linePreservingText : structuredText
+    }
+
     var requiresAPIKey: Bool {
         switch self {
         case .openAI, .anthropic, .gemini, .deepSeek, .zhipu:

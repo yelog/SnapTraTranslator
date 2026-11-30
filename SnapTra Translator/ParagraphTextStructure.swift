@@ -77,6 +77,28 @@ struct ParagraphTextStructure: Equatable {
         blocks.compactMap(\.translatableText)
     }
 
+    /// Text with the original OCR line layout preserved.
+    ///
+    /// LLM providers receive this form so they can decide which line breaks are
+    /// layout wraps and which ones are structural boundaries. Other providers keep
+    /// using `renderedText`, where wrapped lines are already merged.
+    var linePreservingText: String {
+        blocks
+            .flatMap { block -> [String] in
+                switch block.kind {
+                case .blankLine:
+                    return [""]
+                case .listItem(let marker):
+                    guard let first = block.bodyLines.first else { return [marker] }
+                    return ["\(marker) \(first)"] + Array(block.bodyLines.dropFirst())
+                case .plainLine:
+                    return block.bodyLines
+                }
+            }
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func fromRecognizedLines(_ lines: [RecognizedTextLine]) -> ParagraphTextStructure {
         var blocks: [ParagraphTextBlock] = []
         var previous: RecognizedTextLine?
