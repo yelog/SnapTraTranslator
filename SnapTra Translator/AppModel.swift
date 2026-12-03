@@ -650,7 +650,7 @@ final class AppModel: ObservableObject {
     private var overlayLayoutRefreshWorkItem: DispatchWorkItem?
     private var systemWakeRecoveryTask: Task<Void, Never>?
     private var lastOcrPosition: CGPoint?
-    private var tapKeptOverlayReleaseLocation: CGPoint?
+    private var tapKeptOverlayMovementOrigin: CGPoint?
     private var translationServiceInitialized = false
     private var isParagraphRegionInteractionActive = false
     private var shouldRestoreParagraphOverlayAfterManualRegionCancel = true
@@ -812,7 +812,7 @@ final class AppModel: ObservableObject {
         persistentOverlaySourceApplicationProcessIdentifier = nil
         isTapKeptOverlayPresented = false
         hideInPlaceTranslation()
-        tapKeptOverlayReleaseLocation = nil
+        tapKeptOverlayMovementOrigin = nil
         stopOverlayEscapeMonitoring()
         let mouseLocation = NSEvent.mouseLocation
         lastOcrPosition = mouseLocation
@@ -878,7 +878,7 @@ final class AppModel: ObservableObject {
 
         isHotkeyActive = false
         isTapKeptOverlayPresented = false
-        tapKeptOverlayReleaseLocation = nil
+        tapKeptOverlayMovementOrigin = nil
         stopMouseTracking()
         debugOverlayWindowController.hide()
         paragraphHighlightWindowController.finishGesture(keepingOverlay: isSentenceTranslationPresented)
@@ -989,7 +989,7 @@ final class AppModel: ObservableObject {
         activeLookupMode = .word
         isHotkeyActive = false
         isTapKeptOverlayPresented = false
-        tapKeptOverlayReleaseLocation = nil
+        tapKeptOverlayMovementOrigin = nil
         stopMouseTracking()
         stopOverlayEscapeMonitoring()
         cancelActiveLookupWork()
@@ -1000,7 +1000,7 @@ final class AppModel: ObservableObject {
     private func keepOverlayAfterTap() {
         isTapKeptOverlayPresented = true
         armPersistentOverlayApplicationMonitoring()
-        tapKeptOverlayReleaseLocation = NSEvent.mouseLocation
+        tapKeptOverlayMovementOrigin = NSEvent.mouseLocation
         debounceWorkItem?.cancel()
         debounceWorkItem = nil
         lastOcrPosition = nil
@@ -1121,15 +1121,17 @@ final class AppModel: ObservableObject {
     
     private func startMouseTracking() {
         guard globalMouseMonitor == nil else { return }
-        
+
+        // AppKit delivers monitor callbacks on the main thread. Handle the
+        // event before the menu's tracking loop can end and restore dismissal.
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.handleMouseMoved()
             }
         }
         
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.handleMouseMoved()
             }
             return event
@@ -1152,7 +1154,7 @@ final class AppModel: ObservableObject {
     
     private func handleMouseMoved() {
         if isTapKeptOverlayPresented {
-            handleTapKeptOverlayMouseMoved()
+            handleTapKeptOverlayMouseMoved(to: NSEvent.mouseLocation)
             return
         }
 
@@ -1193,10 +1195,18 @@ final class AppModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + debounceInterval, execute: workItem)
     }
 
-    private func handleTapKeptOverlayMouseMoved() {
+    func paragraphMenuDidClose(at location: CGPoint) {
+        if isTapKeptOverlayPresented {
+            // The chosen item may be outside the panel when tracking ends.
+            tapKeptOverlayMovementOrigin = location
+        }
+    }
+
+    func handleTapKeptOverlayMouseMoved(to location: CGPoint) {
+        guard isTapKeptOverlayPresented, !overlayWindowController.isTrackingMenu else { return }
         let shouldDismiss = TapKeptOverlayPersistencePolicy.shouldDismissOnMouseMove(
-            startLocation: tapKeptOverlayReleaseLocation,
-            currentLocation: NSEvent.mouseLocation,
+            startLocation: tapKeptOverlayMovementOrigin,
+            currentLocation: location,
             overlayFrame: overlayWindowController.visibleFrame,
             wordPanelFrame: visibleParagraphWordFrame,
             movementThreshold: tapKeptOverlayMovementThreshold
@@ -3700,7 +3710,7 @@ final class AppModel: ObservableObject {
             setOverlayAnchor(anchor)
             lastOcrPosition = anchor
             if isTapKeptOverlayPresented {
-                tapKeptOverlayReleaseLocation = anchor
+                tapKeptOverlayMovementOrigin = anchor
             }
             if overlayWindowController.isVisible {
                 overlayWindowController.move(to: anchor)
@@ -4369,7 +4379,7 @@ final class AppModel: ObservableObject {
         isPersistentSentencePresentationPending = false
         persistentOverlaySourceApplicationProcessIdentifier = nil
         isTapKeptOverlayPresented = false
-        tapKeptOverlayReleaseLocation = nil
+        tapKeptOverlayMovementOrigin = nil
         stopOverlayEscapeMonitoring()
         cancelPendingParagraphPresentation()
         cancelPendingOverlayLayoutRefresh()
@@ -4517,7 +4527,7 @@ final class AppModel: ObservableObject {
         guard globalOverlayKeyMonitor == nil, localOverlayKeyMonitor == nil else { return }
 
         globalOverlayKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 _ = self?.handleOverlayEscapeKey(event)
             }
         }
@@ -4547,6 +4557,7 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func handleOverlayEscapeKey(_ event: NSEvent) -> Bool {
+        guard !overlayWindowController.isTrackingMenu else { return false }
         guard OverlayEscapeDismissalPolicy.shouldDismiss(
             keyCode: event.keyCode,
             isParagraphOverlayPresented: isSentenceTranslationPresented,
@@ -4569,15 +4580,15 @@ final class AppModel: ObservableObject {
         let eventMask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
 
         globalParagraphMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: eventMask) { [weak self] _ in
-            Task { @MainActor in
-                _ = self?.handleParagraphOutsideMouseDown()
+            MainActor.assumeIsolated {
+                _ = self?.handleParagraphOutsideMouseDown(at: NSEvent.mouseLocation)
             }
         }
 
         localParagraphMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: eventMask) { [weak self] event in
             guard let self else { return event }
             let handled = MainActor.assumeIsolated {
-                self.handleParagraphOutsideMouseDown()
+                self.handleParagraphOutsideMouseDown(at: NSEvent.mouseLocation)
             }
             return handled ? nil : event
         }
@@ -4596,7 +4607,8 @@ final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    private func handleParagraphOutsideMouseDown() -> Bool {
+    func handleParagraphOutsideMouseDown(at location: CGPoint) -> Bool {
+        guard !overlayWindowController.isTrackingMenu else { return false }
         if isWaitingForSelectedTextReplacementModifiers {
             let isInsideProtectedFrame: Bool = [
                 overlayWindowController.visibleFrame,
@@ -4605,7 +4617,7 @@ final class AppModel: ObservableObject {
                 activeParagraphRect,
             ].contains { frame in
                 guard let frame, !frame.isNull, !frame.isEmpty else { return false }
-                return frame.insetBy(dx: -8, dy: -8).contains(NSEvent.mouseLocation)
+                return frame.insetBy(dx: -8, dy: -8).contains(location)
             }
             guard !isInsideProtectedFrame else { return false }
             dismissOverlay()
@@ -4613,7 +4625,7 @@ final class AppModel: ObservableObject {
         }
 
         let shouldDismiss = ParagraphOutsideClickDismissalPolicy.shouldDismiss(
-            mouseLocation: NSEvent.mouseLocation,
+            mouseLocation: location,
             isSentenceTranslationPresented: isSentenceTranslationPresented,
             isParagraphOverlayPinned: isParagraphOverlayPinned,
             isRegionInteractionActive: isParagraphRegionInteractionActive,

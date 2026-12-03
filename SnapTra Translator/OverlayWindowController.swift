@@ -1425,6 +1425,7 @@ final class OverlayWindowController: NSWindowController {
     private var manualOrigin: CGPoint?
     private var dragStartOrigin: CGPoint?
     private var popupResizeStart: (pointer: CGPoint, frame: CGRect, maxHeight: CGFloat)?
+    private weak var trackingMenu: NSMenu?
     private var activeSpaceRestorationWorkItem: DispatchWorkItem?
     private var paragraphOverlayMaxSize: CGSize?
     private var placedParagraphSourceRect: CGRect?
@@ -1436,6 +1437,8 @@ final class OverlayWindowController: NSWindowController {
     var isManualParagraphPositioningActive: Bool {
         dragStartOrigin != nil
     }
+
+    var isTrackingMenu: Bool { trackingMenu != nil }
 
     private var isParagraphOverlay: Bool {
         guard !isParagraphWordPanel else { return false }
@@ -1471,6 +1474,29 @@ final class OverlayWindowController: NSWindowController {
         panel.isMovableByWindowBackground = false
         super.init(window: panel)
         CaptureExclusionRegistry.shared.register(panel)
+        if !isParagraphWordPanel {
+            let center = NotificationCenter.default
+            center.addObserver(self, selector: #selector(menuDidBeginTracking),
+                               name: NSMenu.didBeginTrackingNotification, object: nil)
+            center.addObserver(self, selector: #selector(menuDidEndTracking),
+                               name: NSMenu.didEndTrackingNotification, object: nil)
+        }
+    }
+
+    @objc private func menuDidBeginTracking(_ notification: Notification) {
+        guard isVisible, isParagraphOverlay, let menu = notification.object as? NSMenu else { return }
+        // SwiftUI's borderless menus are hosted by AppKit pop-up buttons.
+        func ownsMenu(_ view: NSView) -> Bool {
+            if let button = view as? NSPopUpButton, button.menu === menu { return true }
+            return view.subviews.contains(where: ownsMenu)
+        }
+        if ownsMenu(hostingView) { trackingMenu = menu }
+    }
+
+    @objc private func menuDidEndTracking(_ notification: Notification) {
+        guard let menu = notification.object as? NSMenu, menu === trackingMenu else { return }
+        trackingMenu = nil
+        model.paragraphMenuDidClose(at: NSEvent.mouseLocation)
     }
 
     /// 设置窗口是否接受鼠标事件
@@ -1567,6 +1593,8 @@ final class OverlayWindowController: NSWindowController {
     }
 
     func hideWindowOnly() {
+        trackingMenu?.cancelTrackingWithoutAnimation()
+        trackingMenu = nil
         popupResizeStart = nil
         if isParagraphWordPanel {
             if let window { window.parent?.removeChildWindow(window) }

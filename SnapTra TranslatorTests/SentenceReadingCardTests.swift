@@ -434,6 +434,86 @@ final class SentenceReadingCardTests: XCTestCase {
         XCTAssertEqual(sources().primary.state, .failed("Unavailable"))
     }
 
+    func testMoreMenuProtectsSentenceCardUntilMenuTrackingEnds() throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        model.settings.continuousTranslation = false
+        model.settings.keepWordOverlayAfterTap = true
+        let state = OverlayState.paragraphResult(ParagraphOverlayContent(
+            originalText: "联系方式", translationState: .ready("Contact Information")
+        ))
+        let controller = model.overlayWindowController
+        let window = try XCTUnwrap(controller.window)
+        let root = try XCTUnwrap(window.contentView)
+        let screen = try XCTUnwrap(NSScreen.main?.visibleFrame)
+        let escape = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53
+        ))
+        func popUpButton(in view: NSView) -> NSPopUpButton? {
+            if let button = view as? NSPopUpButton { return button }
+            return view.subviews.lazy.compactMap { popUpButton(in: $0) }.first
+        }
+
+        for pinned in [false, true] {
+            model.updateOverlay(state: state, anchor: CGPoint(x: screen.midX, y: screen.midY))
+            if pinned {
+                model.handlePersistentSentenceOverlayRelease()
+            } else {
+                model.handleHotkeyTapRelease()
+                XCTAssertTrue(model.isTapKeptOverlayPresented)
+            }
+            window.layoutIfNeeded()
+            let button = try XCTUnwrap(popUpButton(in: root))
+            let menu = try XCTUnwrap(button.menu)
+            let outside = CGPoint(x: max(window.frame.maxX, NSEvent.mouseLocation.x) + 64, y: window.frame.minY - 64)
+            let autoReadAloud = model.settings.playSentencePronunciation
+            var exercisedTracking = false
+            let exerciseMenu: @MainActor @Sendable () -> Void = {
+                defer { menu.cancelTrackingWithoutAnimation() }
+                exercisedTracking = true
+                XCTAssertTrue(controller.isTrackingMenu)
+                if pinned {
+                    XCTAssertFalse(model.handleParagraphOutsideMouseDown(at: outside))
+                } else {
+                    model.handleTapKeptOverlayMouseMoved(to: outside)
+                }
+                XCTAssertFalse(model.handleOverlayEscapeKey(escape))
+                XCTAssertEqual(model.overlayState, state)
+                XCTAssertTrue(window.isVisible)
+                if !pinned {
+                    let index = menu.indexOfItem(withTitle: L("Auto Read Aloud"))
+                    guard index >= 0 else { return XCTFail("Missing Auto Read Aloud menu item") }
+                    menu.performActionForItem(at: index)
+                }
+            }
+            // Run after all begin-tracking observers, inside the native menu's event loop.
+            let observer = NotificationCenter.default.addObserver(
+                forName: NSMenu.didBeginTrackingNotification, object: menu, queue: nil
+            ) { _ in
+                RunLoop.main.perform(inModes: [.common]) {
+                    MainActor.assumeIsolated(exerciseMenu)
+                }
+            }
+            button.performClick(nil)
+            NotificationCenter.default.removeObserver(observer)
+            XCTAssertTrue(exercisedTracking)
+            XCTAssertFalse(controller.isTrackingMenu)
+            XCTAssertTrue(window.isVisible)
+
+            if pinned {
+                XCTAssertTrue(model.handleParagraphOutsideMouseDown(at: outside))
+            } else {
+                XCTAssertEqual(model.settings.playSentencePronunciation, !autoReadAloud)
+                model.handleTapKeptOverlayMouseMoved(to: NSEvent.mouseLocation)
+                XCTAssertTrue(window.isVisible)
+                model.handleTapKeptOverlayMouseMoved(to: outside)
+            }
+            XCTAssertFalse(window.isVisible)
+        }
+    }
+
     func testComparisonButtonExpandsAndCollapsesBothTranslationsAndCopiesThePrimary() async throws {
         let model = try makeModel()
         model.settings.sentenceTranslationSources = [
