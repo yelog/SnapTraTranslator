@@ -7,6 +7,15 @@
         <language>en</language>
         <sparkle:edPublicKey>OJo/oEqSjtmok1HYx+XgFHLq1FkUAJs8hsDms0+Uv98=</sparkle:edPublicKey>
         <item>
+            <title>Version 1.3.11-beta.10</title>
+            <pubDate>Thu, 10 Dec 2026 09:26:04 +0000</pubDate>
+            <sparkle:version>131110</sparkle:version>
+            <sparkle:shortVersionString>1.3.11-beta.10</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description>&lt;h2&gt;SnapTra Translator 1.3.11-beta.10&lt;/h2&gt;&lt;h4&gt;Added&lt;/h4&gt;&lt;ul&gt;&lt;li&gt;detect the source language for word and sentence lookups in bidirectional mode, including languages outside the configured pair&lt;/li&gt;&lt;li&gt;pass original OCR line breaks to language-model translators so they can distinguish wrapped sentences from headings and bylines&lt;/li&gt;&lt;/ul&gt;&lt;h4&gt;Changed&lt;/h4&gt;&lt;ul&gt;&lt;li&gt;record 1.3.11-beta.9 in the beta update feed&lt;/li&gt;&lt;/ul&gt;&lt;h4&gt;Fixed&lt;/h4&gt;&lt;ul&gt;&lt;li&gt;keep the sentence translation card open while using its More menu&lt;/li&gt;&lt;/ul&gt;</description>
+            <enclosure url="https://github.com/yelog/SnapTraTranslator/releases/download/v1.3.11-beta.10/SnapTra-Translator-1.3.11-beta.10.dmg" length="6343377" type="application/octet-stream" sparkle:edSignature="qpN8Vytg+g2F3oIywr1yxckCYeUH2nUGir2YMCc4dbSmObYNVUDU1V52cHQmonuqLDUILixQ/HLlz1xqo0GmAQ==" />
+        </item>
+        <item>
             <title>Version 1.3.11-beta.9</title>
             <pubDate>Tue, 24 Nov 2026 07:50:04 +0000</pubDate>
             <sparkle:version>131109</sparkle:version>
