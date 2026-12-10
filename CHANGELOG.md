@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.11-beta.10] - 2026-12-10
+
+### Added
+
+- detect the source language for word and sentence lookups in bidirectional mode, including languages outside the configured pair
+- pass original OCR line breaks to language-model translators so they can distinguish wrapped sentences from headings and bylines
+
+### Changed
+
+- record 1.3.11-beta.9 in the beta update feed
+
+### Fixed
+
+- keep the sentence translation card open while using its More menu
+
 ## [1.3.11-beta.9] - 2026-11-24
 
 ### Fixed
