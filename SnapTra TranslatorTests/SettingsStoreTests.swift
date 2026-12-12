@@ -727,7 +727,7 @@ final class SelectedTextLookupRoutingTests: XCTestCase {
         XCTAssertEqual(intent, .ocrWord)
     }
 
-    func testMouseOutsideBoundsWithKnownRangeRoutesToSelectedTextTranslation() {
+    func testMouseOutsideBoundsWithKnownRangeFallsBackToOcrWord() {
         let snapshot = SelectedTextSnapshot(
             text: "Hello world",
             selectedRange: NSRange(location: 0, length: 11),
@@ -743,10 +743,34 @@ final class SelectedTextLookupRoutingTests: XCTestCase {
             selectionSnapshot: snapshot
         )
 
-        XCTAssertEqual(intent, .selectedTextSentence(snapshot))
+        XCTAssertEqual(intent, .ocrWord)
     }
 
-    func testMouseNearSelectionEdgeRoutesToSelectedTextTranslation() {
+    func testPointerCharacterTakesPrecedenceOverSelectionRectangle() {
+        func rejection(for pointerRange: NSRange, at point: CGPoint) -> String? {
+            let snapshot = SelectedTextSnapshot(
+                text: "Hello world",
+                selectedRange: NSRange(location: 5, length: 11),
+                bounds: CGRect(x: 100, y: 100, width: 120, height: 48),
+                sourceAppIdentifier: "com.apple.Safari",
+                pointerRange: pointerRange
+            )
+            return SinglePressLookupRouter.selectedTextRejectionReason(
+                mouseLocation: point,
+                selectionSnapshot: snapshot
+            )
+        }
+
+        // Unselected text on a wrapped line can still be inside the bounding rectangle.
+        let inside = CGPoint(x: 140, y: 110)
+        XCTAssertEqual(rejection(for: NSRange(location: 4, length: 1), at: inside), "mouseOutsideSelection")
+        XCTAssertEqual(rejection(for: NSRange(location: 16, length: 1), at: inside), "mouseOutsideSelection")
+        XCTAssertNil(rejection(for: NSRange(location: 5, length: 1), at: .zero))
+        XCTAssertNil(rejection(for: NSRange(location: 15, length: 1), at: .zero))
+        XCTAssertNil(rejection(for: NSRange(location: 4, length: 2), at: .zero))
+    }
+
+    func testSelectionBoundsAllowEightPointsOfEdgeTolerance() {
         let snapshot = SelectedTextSnapshot(
             text: "Hello world",
             selectedRange: NSRange(location: 0, length: 11),
@@ -754,15 +778,18 @@ final class SelectedTextLookupRoutingTests: XCTestCase {
             sourceAppIdentifier: "com.apple.TextEdit"
         )
 
-        let intent = SinglePressLookupRouter.resolve(
-            mouseLocation: CGPoint(x: 96, y: 110),
-            isSelectedTextTranslationSupported: true,
-            isSelectedTextTranslationEnabled: true,
-            hasAccessibilityPermission: true,
-            selectionSnapshot: snapshot
+        let near = SinglePressLookupRouter.resolveAccessibility(
+            mouseLocation: CGPoint(x: 92, y: 110),
+            probeResult: .focusedWindow(snapshot)
+        )
+        let outside = SinglePressLookupRouter.resolveAccessibility(
+            mouseLocation: CGPoint(x: 91, y: 110),
+            probeResult: .focusedWindow(snapshot)
         )
 
-        XCTAssertEqual(intent, .selectedTextSentence(snapshot))
+        XCTAssertEqual(near.intent, .selectedTextSentence(snapshot))
+        XCTAssertEqual(outside.intent, .ocrWord)
+        XCTAssertFalse(outside.shouldTryClipboardFallback)
     }
 
     func testOversizedSelectionBoundsWithKnownRangeRoutesToSelectedTextTranslation() {
@@ -819,10 +846,11 @@ final class SelectedTextLookupRoutingTests: XCTestCase {
         )
     }
 
-    func testClipboardFallbackCanRecoverGeometricallyRejectedAccessibilitySnapshots() {
+    func testClipboardFallbackOnlyRecoversMissingOrUnreliableSelectionData() {
+        XCTAssertTrue(ClipboardFallbackPolicy.shouldTryAfterAccessibilityRejection("missingSnapshot"))
         XCTAssertTrue(ClipboardFallbackPolicy.shouldTryAfterAccessibilityRejection("missingBounds"))
         XCTAssertTrue(ClipboardFallbackPolicy.shouldTryAfterAccessibilityRejection("untrustedBounds"))
-        XCTAssertTrue(ClipboardFallbackPolicy.shouldTryAfterAccessibilityRejection("mouseOutsideSelection"))
+        XCTAssertFalse(ClipboardFallbackPolicy.shouldTryAfterAccessibilityRejection("mouseOutsideSelection"))
         XCTAssertFalse(ClipboardFallbackPolicy.shouldTryAfterAccessibilityRejection("nonMeaningfulText"))
     }
 

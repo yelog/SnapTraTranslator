@@ -191,6 +191,27 @@ final class HotkeyManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testContinuousLookupStopsBeforeDelayedReleaseCallback() throws {
+        let option = NSEvent.ModifierFlags(rawValue: UInt(NX_DEVICERALTKEYMASK)).union(.option)
+        for duration in [0.08, 0.30] {
+            var pendingRelease: DispatchWorkItem?
+            let manager = HotkeyManager { workItem, _ in pendingRelease = workItem }
+            manager.start(singleKey: .rightOption)
+            defer { manager.stop() }
+            let start = Date()
+
+            manager.handleFlagsChanged(try modifierEvent(keyCode: 61, flags: option), now: start)
+            XCTAssertTrue(manager.isHotkeyHeld)
+            manager.handleFlagsChanged(
+                try modifierEvent(keyCode: 61, flags: []),
+                now: start.addingTimeInterval(duration)
+            )
+            XCTAssertNotNil(pendingRelease)
+            XCTAssertFalse(manager.isHotkeyHeld)
+        }
+    }
+
+    @MainActor
     func testConsumedHeldGestureDoesNotReleaseAndAllowsNextPress() throws {
         var scheduledWorkItems: [DispatchWorkItem] = []
         let manager = HotkeyManager { workItem, _ in
@@ -289,5 +310,42 @@ final class HotkeyManagerTests: XCTestCase {
             isARepeat: false,
             keyCode: keyCode
         ))
+    }
+}
+
+@MainActor
+final class ContinuousLookupTests: XCTestCase {
+    func testSelectionOnlyYieldsToAnotherKnownExternalWindow() {
+        func shouldLeave(from source: Int?, to target: Int?) -> Bool {
+            ContinuousLookupPolicy.shouldLeaveSelection(
+                sourceWindowNumber: source,
+                currentWindowNumber: target,
+                isPinned: false,
+                isTrackingMenu: false,
+                isReplacing: false
+            )
+        }
+
+        XCTAssertTrue(shouldLeave(from: 40, to: 41))
+        XCTAssertFalse(shouldLeave(from: 40, to: 40))
+        XCTAssertFalse(shouldLeave(from: nil, to: 41))
+        XCTAssertFalse(shouldLeave(from: 40, to: nil))
+    }
+
+    func testPanelInteractionsKeepTheSelectionWithoutHitTesting() {
+        func unexpectedWindowProbe() -> Int? {
+            XCTFail("Should not probe underlying windows during panel interaction")
+            return 41
+        }
+
+        for (pinned, menu, replacing) in [(true, false, false), (false, true, false), (false, false, true)] {
+            XCTAssertFalse(ContinuousLookupPolicy.shouldLeaveSelection(
+                sourceWindowNumber: 40,
+                currentWindowNumber: unexpectedWindowProbe(),
+                isPinned: pinned,
+                isTrackingMenu: menu,
+                isReplacing: replacing
+            ))
+        }
     }
 }

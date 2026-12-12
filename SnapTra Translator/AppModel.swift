@@ -418,6 +418,22 @@ enum ParagraphOutsideClickDismissalPolicy {
     }
 }
 
+enum ContinuousLookupPolicy {
+    static func shouldLeaveSelection(
+        sourceWindowNumber: Int?,
+        currentWindowNumber: @autoclosure () -> Int?,
+        isPinned: Bool,
+        isTrackingMenu: Bool,
+        isReplacing: Bool
+    ) -> Bool {
+        guard !isPinned, !isTrackingMenu, !isReplacing,
+              let sourceWindowNumber, let currentWindowNumber = currentWindowNumber() else {
+            return false
+        }
+        return currentWindowNumber != sourceWindowNumber
+    }
+}
+
 enum TapKeptOverlayPersistencePolicy {
     private static let protectedInset: CGFloat = 16
 
@@ -1158,36 +1174,14 @@ final class AppModel: ObservableObject {
             return
         }
 
-        guard isHotkeyActive else { return }
-        guard activeLookupMode == .word else { return }
-
-        // 如果关闭了持续翻译，鼠标移动不触发翻译
-        guard settings.continuousTranslation else { return }
-
         debounceWorkItem?.cancel()
+        guard canFollowMouse, !overlayWindowController.isTrackingMenu else { return }
 
+        let lookupID = activeLookupID
         let workItem = DispatchWorkItem { [weak self] in
-            Task { @MainActor in
-                guard let self = self, self.isHotkeyActive else { return }
-
-                let currentPosition = NSEvent.mouseLocation
-
-                if let lastPosition = self.lastOcrPosition {
-                    let dx = abs(currentPosition.x - lastPosition.x)
-                    let dy = abs(currentPosition.y - lastPosition.y)
-                    if dx < self.positionThreshold && dy < self.positionThreshold {
-                        return
-                    }
-                }
-
-                self.lastOcrPosition = currentPosition
-                self.setOverlayAnchor(currentPosition)
-                if case .idle = self.overlayState {
-                    self.startLookup(at: currentPosition)
-                } else {
-                    self.overlayWindowController.move(to: currentPosition)
-                    self.startLookup(at: currentPosition)
-                }
+            MainActor.assumeIsolated {
+                guard let self, self.activeLookupID == lookupID, self.canFollowMouse else { return }
+                self.continueLookup(at: NSEvent.mouseLocation)
             }
         }
         debounceWorkItem = workItem
@@ -1195,7 +1189,38 @@ final class AppModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + debounceInterval, execute: workItem)
     }
 
+    private var canFollowMouse: Bool {
+        isHotkeyActive && hotkeyManager.isHotkeyHeld && settings.continuousTranslation
+            && activeLookupMode != .ocrSentence
+    }
+
+    private func continueLookup(at location: CGPoint) {
+        if activeLookupMode == .selectedTextSentence {
+            guard ContinuousLookupPolicy.shouldLeaveSelection(
+                sourceWindowNumber: activeSelectedTextProbeRequest?.windowNumber,
+                currentWindowNumber: SelectedTextProbeRequest.externalWindowNumber(at: location),
+                isPinned: isParagraphOverlayPinned,
+                isTrackingMenu: overlayWindowController.isTrackingMenu,
+                isReplacing: selectedTextReplacementCoordinator.isBusy
+            ) else { return }
+            // Never move the old interactive sentence panel over the new word.
+            hideOverlay()
+        } else if let lastOcrPosition,
+                  abs(location.x - lastOcrPosition.x) < positionThreshold,
+                  abs(location.y - lastOcrPosition.y) < positionThreshold {
+            return
+        }
+
+        lastOcrPosition = location
+        setOverlayAnchor(location)
+        if overlayState != .idle {
+            overlayWindowController.move(to: location)
+        }
+        startLookup(at: location)
+    }
+
     func paragraphMenuDidClose(at location: CGPoint) {
+        debounceWorkItem?.cancel()
         if isTapKeptOverlayPresented {
             // The chosen item may be outside the panel when tracking ends.
             tapKeptOverlayMovementOrigin = location
@@ -1384,10 +1409,10 @@ final class AppModel: ObservableObject {
             },
             clipboardProbe: { [weak self] probeRequest in
                 guard let self, self.activeLookupID == lookupID,
-                      selectedTextProbeRequest?.hasCurrentScreenConfiguration != false else { return nil }
+                      let selectedTextProbeRequest else { return nil }
                 performance?.begin(.clipboardFallback)
                 let snapshot = await self.selectedTextService.clipboardFallbackSnapshot(
-                    isEnabled: probeRequest.clipboardFallbackEnabled
+                    request: selectedTextProbeRequest
                 )
                 let remainsActive = !Task.isCancelled
                     && self.activeLookupID == probeRequest.lookupID
@@ -1443,7 +1468,7 @@ final class AppModel: ObservableObject {
 
         switch decision {
         case .selectedText(let snapshot):
-            activeSelectedTextProbeRequest = nil
+            // Keep the source window captured before the sentence panel appeared.
             activeLookupMode = .selectedTextSentence
             replaceSelectedTextReplacementSession(for: snapshot)
             didAdoptReplacementContext = selectedTextReplacementSession?.contextID == snapshot.replacementContextID
@@ -1796,46 +1821,21 @@ final class AppModel: ObservableObject {
             return SinglePressLookupResolution(intent: .ocrWord, shouldTryClipboardFallback: false)
         }
 
-        let selectionSnapshot = await selectedTextService.currentSelectionSnapshot(
-            request: selectedTextProbeRequest
-        )
-        var selectionRejectionReason: String?
-        if let selectionSnapshot {
-            debugSelectedTextRoute(
-                "snapshot text=\"\(truncate(selectionSnapshot.text))\" bounds=\(selectionSnapshot.bounds.map { describe(rect: $0) } ?? "nil") sourceApp=\(selectionSnapshot.sourceAppIdentifier ?? "nil")"
-            )
-            selectionRejectionReason = SinglePressLookupRouter.selectedTextRejectionReason(
-                mouseLocation: mouseLocation,
-                selectionSnapshot: selectionSnapshot
-            )
-            if let rejectionReason = selectionRejectionReason {
-                debugSelectedTextRoute("snapshotRejected reason=\(rejectionReason)")
-            }
-        } else {
-            debugSelectedTextRoute("snapshot=nil")
-        }
-
-        let intent = SinglePressLookupRouter.resolve(
+        let result = await selectedTextService.probeSelection(request: selectedTextProbeRequest)
+        let resolution = SinglePressLookupRouter.resolveAccessibility(
             mouseLocation: mouseLocation,
-            isSelectedTextTranslationSupported: request.supportsSelectedText,
-            isSelectedTextTranslationEnabled: true,
-            hasAccessibilityPermission: true,
-            selectionSnapshot: selectionSnapshot
+            probeResult: result
         )
-        switch intent {
+        switch resolution.intent {
         case .selectedTextSentence:
             debugSelectedTextRoute("decision=selectedTextSentence")
         case .ocrWord:
-            debugSelectedTextRoute("decision=ocrWord")
-            if let contextID = selectionSnapshot?.replacementContextID {
+            debugSelectedTextRoute("decision=ocrWord clipboardFallback=\(resolution.shouldTryClipboardFallback)")
+            if let contextID = result.snapshot?.replacementContextID {
                 await selectedTextService.releaseReplacementContext(contextID)
             }
         }
-        return SinglePressLookupResolution(
-            intent: intent,
-            shouldTryClipboardFallback: selectionSnapshot == nil
-                || ClipboardFallbackPolicy.shouldTryAfterAccessibilityRejection(selectionRejectionReason)
-        )
+        return resolution
     }
 
     private func handleRecognizedSentence(_ text: String, sourceLanguage: Locale.Language) {
@@ -3718,7 +3718,7 @@ final class AppModel: ObservableObject {
             return
         }
 
-        let shouldRestartSelectionProbe = isHotkeyActive
+        let shouldRestartSelectionProbe = isHotkeyActive && activeLookupMode == .word
             && activeSelectedTextProbeRequest?.frontmostApplicationProcessIdentifier != nil
             && activeSelectedTextProbeRequest?.frontmostApplicationProcessIdentifier
                 == NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -4660,10 +4660,6 @@ final class AppModel: ObservableObject {
 
     private func describe(point: CGPoint) -> String {
         "(\(format(point.x)), \(format(point.y)))"
-    }
-
-    private func describe(rect: CGRect) -> String {
-        "x=\(format(rect.origin.x)) y=\(format(rect.origin.y)) w=\(format(rect.width)) h=\(format(rect.height))"
     }
 
     private func format(_ value: CGFloat) -> String {

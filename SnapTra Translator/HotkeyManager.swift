@@ -146,6 +146,9 @@ final class HotkeyManager {
     private var gestureStateMachine = HotkeyGestureStateMachine()
     private let scheduleReleaseWorkItem: (DispatchWorkItem, TimeInterval) -> Void
 
+    // A release callback can still be pending while we wait for a double tap.
+    var isHotkeyHeld: Bool { gestureStateMachine.isSingleKeyDown }
+
     init(
         scheduleReleaseWorkItem: @escaping (DispatchWorkItem, TimeInterval) -> Void = { workItem, delay in
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)

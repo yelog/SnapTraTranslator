@@ -15,14 +15,15 @@ final class SelectedTextReplacementTests: XCTestCase {
             diagnostics: SelectedTextDiagnostics(isEnabled: true, sink: { messages.append($0) }),
             replacementEnabled: true
         )
-        let snapshot = await service.currentSelectionSnapshot(request: SelectedTextProbeRequest(
+        let result = await service.probeSelection(request: SelectedTextProbeRequest(
             mouseLocation: .zero,
             frontmostApplicationProcessIdentifier: 42,
             sourceAppIdentifier: "test.app",
-            screenConfiguration: stale
+            screenConfiguration: stale,
+            windowNumber: 101
         ))
 
-        XCTAssertNil(snapshot)
+        guard case .unverifiedWindow = result else { return XCTFail("Expected OCR only") }
         XCTAssertTrue(messages.isEmpty, "stale configuration must be rejected before AX starts")
     }
 
@@ -141,7 +142,7 @@ final class SelectedTextReplacementTests: XCTestCase {
             sourceProcessIdentifier: 42,
             normalizeBounds: { $0 },
             diagnostics: SelectedTextDiagnostics(isEnabled: false),
-            allowsReplacementContext: false
+            canCaptureReplacement: { _ in false }
         )
 
         XCTAssertEqual(snapshot?.rawText, "cat")

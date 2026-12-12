@@ -12,11 +12,12 @@ nonisolated struct SelectedTextSnapshot: Equatable, Sendable {
     let text: String
     let rawText: String
     let selectedRange: NSRange
+    let pointerRange: NSRange?
     let bounds: CGRect?
     let sourceAppIdentifier: String?
     let sourceProcessIdentifier: pid_t?
     let source: SelectedTextSnapshotSource
-    let replacementContextID: UUID?
+    var replacementContextID: UUID?
 
     init(
         text: String,
@@ -26,16 +27,16 @@ nonisolated struct SelectedTextSnapshot: Equatable, Sendable {
         source: SelectedTextSnapshotSource = .accessibility,
         rawText: String? = nil,
         sourceProcessIdentifier: pid_t? = nil,
-        replacementContextID: UUID? = nil
+        pointerRange: NSRange? = nil
     ) {
         self.text = text
         self.rawText = rawText ?? text
         self.selectedRange = selectedRange
+        self.pointerRange = pointerRange
         self.bounds = bounds
         self.sourceAppIdentifier = sourceAppIdentifier
         self.sourceProcessIdentifier = sourceProcessIdentifier
         self.source = source
-        self.replacementContextID = replacementContextID
     }
 }
 
@@ -49,7 +50,7 @@ nonisolated enum ClipboardFallbackPolicy {
 
     static func shouldTryAfterAccessibilityRejection(_ reason: String?) -> Bool {
         switch reason {
-        case "missingBounds", "untrustedBounds", "mouseOutsideSelection":
+        case "missingSnapshot", "missingBounds", "untrustedBounds":
             return true
         default:
             return false
@@ -101,42 +102,34 @@ nonisolated final class SelectedTextService: @unchecked Sendable {
     }
 
     @MainActor
-    func currentSelectionSnapshot(mouseLocation: CGPoint) async -> SelectedTextSnapshot? {
-        guard let request = SelectedTextProbeRequest.capture(mouseLocation: mouseLocation) else { return nil }
-        return await currentSelectionSnapshot(request: request)
-    }
-
-    func currentSelectionSnapshot(request: SelectedTextProbeRequest) async -> SelectedTextSnapshot? {
-        guard await request.hasCurrentScreenConfiguration else { return nil }
+    func probeSelection(request: SelectedTextProbeRequest) async -> SelectedTextProbeResult {
+        guard request.hasCurrentSourceWindow else { return .unverifiedWindow }
         let startedAt = DispatchTime.now().uptimeNanoseconds
-        let snapshot: SelectedTextSnapshot?
+        let result: SelectedTextProbeResult
 
         do {
-            snapshot = try await probeExecutor.execute(onDiscardedResult: { [self] snapshot in
-                if let contextID = snapshot?.replacementContextID {
+            result = try await probeExecutor.execute(onDiscardedResult: { [self] result in
+                if let contextID = result.snapshot?.replacementContextID {
                     replacementContexts.removeValue(forKey: contextID)
                 }
             }) { [self] cancellation in
-                axSelectionSnapshot(
-                    request: request,
-                    cancellation: cancellation
-                )
+                axSelection(request: request, cancellation: cancellation)
             }
         } catch {
-            snapshot = nil
+            return .unverifiedWindow
         }
 
-        guard !Task.isCancelled, await request.hasCurrentScreenConfiguration else {
-            if let contextID = snapshot?.replacementContextID {
+        guard !Task.isCancelled, request.hasCurrentSourceWindow else {
+            if let contextID = result.snapshot?.replacementContextID {
                 // Cleanup must finish even when the caller was cancelled by a display change.
                 await Task { [self] in await releaseReplacementContext(contextID) }.value
             }
-            return nil
+            return .unverifiedWindow
         }
 
         let endedAt = DispatchTime.now().uptimeNanoseconds
         return SelectedTextProbeSoftBudget.observe(
-            snapshot,
+            result,
             durationNanoseconds: endedAt >= startedAt ? endedAt - startedAt : 0,
             observer: probeObserver
         )
@@ -193,110 +186,99 @@ nonisolated final class SelectedTextService: @unchecked Sendable {
         return hoveredText
     }
 
-    /// Clipboard-based fallback that uses Cmd+C simulation.
-    /// Must be called from an async context to avoid blocking the main thread.
     @MainActor
-    func clipboardFallbackSnapshot(isEnabled: Bool) async -> SelectedTextSnapshot? {
-        guard isEnabled else { return nil }
-        debugLog("trying clipboard fallback")
-        return await clipboardSelectionSnapshot()
+    func clipboardFallbackSnapshot(request: SelectedTextProbeRequest) async -> SelectedTextSnapshot? {
+        guard !Task.isCancelled, request.hasCurrentSourceWindow,
+              let snapshot = await clipboardSelectionSnapshot(request: request),
+              await isFocusedWindowCurrent(request) else { return nil }
+        return snapshot
     }
 
-    private func axSelectionSnapshot(
+    @MainActor
+    private func isFocusedWindowCurrent(_ request: SelectedTextProbeRequest) async -> Bool {
+        guard !Task.isCancelled, request.hasCurrentSourceWindow else { return false }
+        let matches = try? await probeExecutor.execute { [self] cancellation in
+            focusedWindowHit(request: request, cancellation: cancellation) != nil
+        }
+        return matches == true && !Task.isCancelled && request.hasCurrentSourceWindow
+    }
+
+    private struct WindowHit {
+        let application: AXUIElement
+        let window: AXUIElement
+        let hoveredElement: AXUIElement
+    }
+
+    private func focusedWindowHit(
         request: SelectedTextProbeRequest,
         cancellation: SelectedTextProbeCancellation
-    ) -> SelectedTextSnapshot? {
-        guard !cancellation.isCancelled else { return nil }
-        let systemWideElement = AXUIElementCreateSystemWide()
-        configureMessagingTimeout(for: systemWideElement)
+    ) -> WindowHit? {
+        guard let pid = request.frontmostApplicationProcessIdentifier,
+              !cancellation.isCancelled else { return nil }
+        let application = AXUIElementCreateApplication(pid)
+        configureMessagingTimeout(for: application, timeout: 0.1)
 
-        guard !cancellation.isCancelled else { return nil }
-        let frontmostAppElement = request.frontmostApplicationProcessIdentifier.map {
-            AXUIElementCreateApplication($0)
+        // Only a system-wide hit respects overlapping windows from other apps.
+        // A browser's content may live in a helper process, so compare AX windows.
+        let systemWide = AXUIElementCreateSystemWide()
+        configureMessagingTimeout(for: systemWide)
+        guard let hovered = element(
+            at: request.accessibilityPoint,
+            from: systemWide,
+            source: "systemWide"
+        ), !cancellation.isCancelled else { return nil }
+        configureMessagingTimeout(for: hovered, timeout: 0.1)
+        guard let focused = focusedWindow(from: application),
+              !cancellation.isCancelled,
+              belongsToWindow(hovered, window: focused) else { return nil }
+        return WindowHit(application: application, window: focused, hoveredElement: hovered)
+    }
+
+    private func belongsToWindow(_ element: AXUIElement, window: AXUIElement) -> Bool {
+        if CFEqual(element, window) { return true }
+        guard let owner = self.window(of: element) else { return false }
+        return CFEqual(owner, window)
+    }
+
+    private func axSelection(
+        request: SelectedTextProbeRequest,
+        cancellation: SelectedTextProbeCancellation
+    ) -> SelectedTextProbeResult {
+        guard let hit = focusedWindowHit(request: request, cancellation: cancellation) else {
+            debugLog("selection skipped: pointer outside focused window or unknown window")
+            return .unverifiedWindow
         }
-        if let frontmostAppElement {
-            configureMessagingTimeout(for: frontmostAppElement)
-        }
-
-        let candidates = candidateSequence(
-            systemWideElement: systemWideElement,
-            frontmostAppElement: frontmostAppElement,
-            request: request,
-            cancellation: cancellation
-        )
-
-        debugLog(
-            "start mouse=\(describe(point: request.mouseLocation)) frontmostApp=\(request.sourceAppIdentifier ?? "nil")"
-        )
-
         let snapshot = SelectedTextProbePolicy.snapshot(
-            candidates: candidates,
+            candidates: candidateSequence(hit: hit, request: request, cancellation: cancellation),
             sourceAppIdentifier: request.sourceAppIdentifier,
             sourceProcessIdentifier: request.frontmostApplicationProcessIdentifier,
             normalizeBounds: request.normalizedScreenRect,
             diagnostics: diagnostics,
             isCancelled: { cancellation.isCancelled },
-            allowsReplacementContext: replacementEnabled
+            canCaptureReplacement: { snapshot in
+                replacementEnabled && SinglePressLookupRouter.selectedTextRejectionReason(
+                    mouseLocation: request.mouseLocation,
+                    selectionSnapshot: snapshot
+                ) == nil
+            }
         )
-        debugLog(
-            snapshot.map {
-                "success text=\"\(truncate($0.text))\" bounds=\($0.bounds.map { describe(rect: $0) } ?? "nil")"
-            } ?? "no selection snapshot from AXUIElement"
-        )
-        return snapshot
+        return .focusedWindow(snapshot)
     }
 
     private func candidateSequence(
-        systemWideElement: AXUIElement,
-        frontmostAppElement: AXUIElement?,
+        hit: WindowHit,
         request: SelectedTextProbeRequest,
         cancellation: SelectedTextProbeCancellation,
         maxDepth: Int = 8
     ) -> AnySequence<SelectedTextProbeCandidate> {
         let rootProviders: [(source: String, element: () -> AXUIElement?)] = [
-            (
-                "frontmostApp-hovered",
-                { [self] in
-                    guard let frontmostAppElement else { return nil }
-                    return element(
-                        at: request.accessibilityPoint,
-                        from: frontmostAppElement,
-                        source: "frontmostApp"
-                    )
-                }
-            ),
-            (
-                "systemWide-hovered",
-                { [self] in
-                    element(
-                        at: request.accessibilityPoint,
-                        from: systemWideElement,
-                        source: "systemWide"
-                    )
-                }
-            ),
-            (
-                "frontmostApp-focusedElement",
-                { [self] in
-                    guard let frontmostAppElement else { return nil }
-                    return focusedElement(from: frontmostAppElement, source: "frontmostApp")
-                }
-            ),
-            (
-                "frontmostApp-focusedWindow",
-                { [self] in
-                    guard let frontmostAppElement else { return nil }
-                    return focusedWindow(from: frontmostAppElement)
-                }
-            ),
-            (
-                "systemWide-focusedApplication",
-                { [self] in focusedApplication(from: systemWideElement) }
-            ),
-            (
-                "systemWide-focusedElement",
-                { [self] in focusedElement(from: systemWideElement, source: "systemWide") }
-            ),
+            ("systemWide-hovered", { hit.hoveredElement }),
+            ("frontmostApp-focusedElement", { [self] in
+                guard let focused = focusedElement(from: hit.application, source: "frontmostApp"),
+                      belongsToWindow(focused, window: hit.window) else { return nil }
+                return focused
+            }),
+            ("frontmostApp-focusedWindow", { hit.window }),
         ]
 
         return AnySequence { [self] in
@@ -311,7 +293,7 @@ nonisolated final class SelectedTextService: @unchecked Sendable {
             return AnyIterator<SelectedTextProbeCandidate> { [self] in
                 while !cancellation.isCancelled {
                     if shouldAdvanceToParent, let currentElement = activeElement {
-                        guard activeDepth + 1 < maxDepth else {
+                        guard activeDepth + 1 < maxDepth, !CFEqual(currentElement, hit.window) else {
                             activeElement = nil
                             shouldAdvanceToParent = false
                             continue
@@ -406,6 +388,9 @@ nonisolated final class SelectedTextService: @unchecked Sendable {
                         )
                     }
                 )
+            },
+            rangeAtPointer: { [self] in
+                range(at: request.accessibilityPoint, in: element)
             },
             selectedTextMarkerRange: { [self] in
                 guard let markerRange = selectedTextMarkerRange(
@@ -684,10 +669,6 @@ nonisolated final class SelectedTextService: @unchecked Sendable {
             && isSettable.boolValue
     }
 
-    private func focusedElement(from systemWideElement: AXUIElement) -> AXUIElement? {
-        focusedElement(from: systemWideElement, source: nil)
-    }
-
     private func focusedElement(from element: AXUIElement, source: String?) -> AXUIElement? {
         var value: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(
@@ -705,24 +686,6 @@ nonisolated final class SelectedTextService: @unchecked Sendable {
             if let source {
                 debugLog("\(source) AXFocusedUIElement unexpected type")
             }
-            return nil
-        }
-        return unsafeBitCast(value, to: AXUIElement.self)
-    }
-
-    private func focusedApplication(from systemWideElement: AXUIElement) -> AXUIElement? {
-        var value: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(
-            systemWideElement,
-            kAXFocusedApplicationAttribute as CFString,
-            &value
-        )
-        guard result == .success, let value else {
-            debugLog("systemWide AXFocusedApplication error=\(String(describing: result))")
-            return nil
-        }
-        guard CFGetTypeID(value) == AXUIElementGetTypeID() else {
-            debugLog("systemWide AXFocusedApplication unexpected type")
             return nil
         }
         return unsafeBitCast(value, to: AXUIElement.self)
@@ -839,6 +802,24 @@ nonisolated final class SelectedTextService: @unchecked Sendable {
             NSRange(location: cfRange.location, length: cfRange.length),
             axValue
         )
+    }
+
+    private func range(at point: CGPoint, in element: AXUIElement) -> NSRange? {
+        var point = point
+        guard let parameter = AXValueCreate(.cgPoint, &point) else { return nil }
+        var value: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element,
+            kAXRangeForPositionParameterizedAttribute as CFString,
+            parameter,
+            &value
+        ) == .success, let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+
+        let axValue = unsafeDowncast(value, to: AXValue.self)
+        var range = CFRange()
+        guard AXValueGetType(axValue) == .cfRange,
+              AXValueGetValue(axValue, .cfRange, &range) else { return nil }
+        return NSRange(location: range.location, length: range.length)
     }
 
     private func selectedTextMarkerRange(from element: AXUIElement, debugContext: String? = nil) -> CFTypeRef? {
@@ -1033,10 +1014,6 @@ nonisolated final class SelectedTextService: @unchecked Sendable {
         "(\(format(point.x)), \(format(point.y)))"
     }
 
-    private func describe(rect: CGRect) -> String {
-        "x=\(format(rect.origin.x)) y=\(format(rect.origin.y)) w=\(format(rect.width)) h=\(format(rect.height))"
-    }
-
     private func format(_ value: CGFloat) -> String {
         String(format: "%.1f", value)
     }
@@ -1049,7 +1026,7 @@ nonisolated final class SelectedTextService: @unchecked Sendable {
     // MARK: - Clipboard Fallback
 
     @MainActor
-    private func clipboardSelectionSnapshot() async -> SelectedTextSnapshot? {
+    private func clipboardSelectionSnapshot(request: SelectedTextProbeRequest) async -> SelectedTextSnapshot? {
         guard ClipboardSelectionOperationGate.acquire() else {
             debugLog("clipboard fallback: another clipboard operation is active")
             return nil
@@ -1073,20 +1050,28 @@ nonisolated final class SelectedTextService: @unchecked Sendable {
             }
         }
 
-        // Simulate Cmd+C
+        // Saving the pasteboard can take time. Verify the focused AX window
+        // immediately before Cmd+C, even if the frontmost PID has not changed.
+        guard await isFocusedWindowCurrent(request),
+              pasteboard.changeCount == originalChangeCount else { return nil }
         simulateCmdC()
 
         // Wait for clipboard to update (up to 150ms) using async sleep to avoid blocking main thread
-        for _ in 0..<15 {
+        for attempt in 0...15 {
             guard !Task.isCancelled else {
                 debugLog("clipboard fallback: cancelled")
                 return nil
             }
-            if pasteboard.changeCount != originalChangeCount {
-                ownedChangeCount = pasteboard.changeCount
+            let currentChangeCount = pasteboard.changeCount
+            if ClipboardFallbackPolicy.shouldReadCopiedText(
+                originalChangeCount: originalChangeCount,
+                currentChangeCount: currentChangeCount
+            ) {
+                ownedChangeCount = currentChangeCount
                 shouldRestorePasteboard = true
                 break
             }
+            guard attempt < 15 else { return nil }
             do {
                 try await Task.sleep(nanoseconds: 10_000_000) // 10ms
             } catch {
@@ -1095,15 +1080,8 @@ nonisolated final class SelectedTextService: @unchecked Sendable {
             }
         }
 
-        guard !Task.isCancelled else { return nil }
-        guard ClipboardFallbackPolicy.shouldReadCopiedText(
-            originalChangeCount: originalChangeCount,
-            currentChangeCount: pasteboard.changeCount
-        ) else {
-            debugLog("clipboard fallback: pasteboard unchanged")
-            return nil
-        }
-
+        guard !Task.isCancelled, request.hasCurrentSourceWindow,
+              pasteboard.changeCount == ownedChangeCount else { return nil }
         // Read selected text from clipboard
         guard let text = pasteboard.string(forType: .string),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -1111,17 +1089,16 @@ nonisolated final class SelectedTextService: @unchecked Sendable {
             return nil
         }
 
-        let frontmostApp = NSWorkspace.shared.frontmostApplication
         let normalizedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let snapshot = SelectedTextSnapshot(
             text: normalizedText,
             selectedRange: NSRange(location: NSNotFound, length: normalizedText.utf16.count),
             bounds: nil,
-            sourceAppIdentifier: frontmostApp?.bundleIdentifier,
+            sourceAppIdentifier: request.sourceAppIdentifier,
             source: .clipboard,
             rawText: text,
-            sourceProcessIdentifier: frontmostApp?.processIdentifier
+            sourceProcessIdentifier: request.frontmostApplicationProcessIdentifier
         )
 
         return snapshot

@@ -27,7 +27,8 @@ final class SinglePressLookupRequestTests: XCTestCase {
             sourceAppIdentifier: "com.example.source",
             screenConfiguration: SelectedTextScreenConfiguration(
                 primaryDisplay: .init(id: 1, frame: CGRect(x: 0, y: 0, width: 1_920, height: 1_080), scale: 2)
-            )
+            ),
+            windowNumber: 101
         )
         let request = SinglePressLookupRequest(
             lookupID: UUID(),
@@ -40,6 +41,7 @@ final class SinglePressLookupRequestTests: XCTestCase {
         )
 
         XCTAssertEqual(request.selectedTextProbeRequest, probeRequest)
+        XCTAssertEqual(request.selectedTextProbeRequest?.windowNumber, 101)
     }
 
     func testPrimaryScreenDefinesCoordinatesWithExternalScreensInEveryDirection() {
@@ -156,8 +158,9 @@ final class SinglePressLookupRequestTests: XCTestCase {
 }
 
 final class SelectedTextProbePolicyTests: XCTestCase {
-    func testKnownRangeFastPathDoesNotReadMarkerAttributedOrBounds() throws {
+    func testKnownPointerCharacterSkipsBoundsAndMarkerQueries() throws {
         let calls = ProbeCallRecorder()
+        let pointerRange = NSRange(location: 4, length: 1)
         let candidate = makeCandidate(
             calls: calls,
             directText: "Hello",
@@ -165,18 +168,20 @@ final class SelectedTextProbePolicyTests: XCTestCase {
             rangeText: "unused",
             markerText: "unused",
             attributedText: "unused",
-            bounds: CGRect(x: 10, y: 20, width: 50, height: 18)
+            bounds: CGRect(x: 10, y: 20, width: 50, height: 18),
+            pointerRange: pointerRange
         )
 
         let snapshot = try XCTUnwrap(resolve(candidate))
 
         XCTAssertEqual(snapshot.text, "Hello")
         XCTAssertEqual(snapshot.selectedRange, NSRange(location: 3, length: 5))
+        XCTAssertEqual(snapshot.pointerRange, pointerRange)
         XCTAssertNil(snapshot.bounds)
-        XCTAssertEqual(calls.values, ["selectedText", "selectedRange"])
+        XCTAssertEqual(calls.values, ["selectedText", "selectedRange", "rangeAtPointer"])
     }
 
-    func testRangeStringSuccessDoesNotEnterMarkerPhase() throws {
+    func testMissingPointerCharacterUsesRangeBoundsBeforeMarker() throws {
         let calls = ProbeCallRecorder()
         let candidate = makeCandidate(
             calls: calls,
@@ -191,11 +196,59 @@ final class SelectedTextProbePolicyTests: XCTestCase {
         let snapshot = try XCTUnwrap(resolve(candidate))
 
         XCTAssertEqual(snapshot.text, "Hello")
-        XCTAssertNil(snapshot.bounds)
+        XCTAssertNil(snapshot.pointerRange)
+        XCTAssertEqual(snapshot.bounds, CGRect(x: 10, y: 20, width: 50, height: 18))
         XCTAssertEqual(
             calls.values,
-            ["selectedText", "selectedRange", "rangeString"]
+            ["selectedText", "selectedRange", "rangeString", "rangeAtPointer", "rangeBounds"]
         )
+    }
+
+    func testInvalidPointerRangesFallBackToSelectionBounds() throws {
+        let bounds = CGRect(x: 10, y: 20, width: 50, height: 18)
+        for invalid in [
+            NSRange(location: NSNotFound, length: 1),
+            NSRange(location: -1, length: 1),
+            NSRange(location: 3, length: 0),
+            NSRange(location: Int.max - 1, length: 2),
+        ] {
+            let candidate = makeCandidate(
+                calls: ProbeCallRecorder(),
+                directText: "Hello",
+                range: NSRange(location: 3, length: 5),
+                rangeText: nil,
+                markerText: nil,
+                attributedText: nil,
+                bounds: bounds,
+                pointerRange: invalid
+            )
+
+            let snapshot = try XCTUnwrap(resolve(candidate))
+            XCTAssertNil(snapshot.pointerRange)
+            XCTAssertEqual(snapshot.bounds, bounds)
+        }
+    }
+
+    func testKnownRangeUsesMarkerBoundsWhenRangeBoundsAreMissing() throws {
+        let calls = ProbeCallRecorder()
+        let markerBounds = CGRect(x: 10, y: 20, width: 50, height: 18)
+        let candidate = makeCandidate(
+            calls: calls,
+            directText: "Hello",
+            range: NSRange(location: 3, length: 5),
+            rangeText: nil,
+            markerText: "unused",
+            attributedText: nil,
+            bounds: nil,
+            markerBounds: markerBounds
+        )
+
+        let snapshot = try XCTUnwrap(resolve(candidate))
+
+        XCTAssertEqual(snapshot.bounds, markerBounds)
+        XCTAssertEqual(calls.values, [
+            "selectedText", "selectedRange", "rangeAtPointer", "rangeBounds", "markerRange", "markerBounds",
+        ])
     }
 
     func testMarkerStringSuccessDoesNotReadAttributedString() throws {
@@ -242,6 +295,7 @@ final class SelectedTextProbePolicyTests: XCTestCase {
 
         XCTAssertEqual(snapshot.selectedRange.location, NSNotFound)
         XCTAssertEqual(snapshot.bounds, CGRect(x: 10, y: 20, width: 50, height: 18))
+        XCTAssertFalse(calls.values.contains("rangeAtPointer"))
         XCTAssertTrue(calls.values.contains("markerBounds"))
         XCTAssertFalse(calls.values.contains("markerString"))
         XCTAssertFalse(calls.values.contains("markerAttributedString"))
@@ -344,7 +398,9 @@ final class SelectedTextProbePolicyTests: XCTestCase {
         rangeText: String?,
         markerText: String?,
         attributedText: String?,
-        bounds: CGRect?
+        bounds: CGRect?,
+        pointerRange: NSRange? = nil,
+        markerBounds: CGRect? = nil
     ) -> SelectedTextProbeCandidate {
         SelectedTextProbeCandidate(
             context: "candidate[0] hovered#0",
@@ -371,9 +427,13 @@ final class SelectedTextProbePolicyTests: XCTestCase {
                     }
                 )
             },
+            rangeAtPointer: {
+                calls.record("rangeAtPointer")
+                return pointerRange
+            },
             selectedTextMarkerRange: {
                 calls.record("markerRange")
-                guard markerText != nil || attributedText != nil || bounds != nil else {
+                guard markerText != nil || attributedText != nil || bounds != nil || markerBounds != nil else {
                     return nil
                 }
                 return SelectedTextProbeMarkerRange(
@@ -387,7 +447,7 @@ final class SelectedTextProbePolicyTests: XCTestCase {
                     },
                     bounds: {
                         calls.record("markerBounds")
-                        return bounds
+                        return markerBounds ?? bounds
                     }
                 )
             }
@@ -518,6 +578,36 @@ final class SelectedTextProbeExecutorTests: XCTestCase {
 
 @MainActor
 final class SinglePressLookupCoordinatorTests: XCTestCase {
+    func testOtherWindowOrMissedSelectionNeverCopiesFromFocusedWindow() async {
+        let request = makeRequest(mouseLocation: CGPoint(x: 1_400, y: 210), clipboardFallbackEnabled: true)
+        let selection = SelectedTextSnapshot(
+            text: "Sentence in the focused window",
+            selectedRange: NSRange(location: 0, length: 30),
+            bounds: CGRect(x: 100, y: 200, width: 300, height: 24),
+            sourceAppIdentifier: "com.apple.Safari"
+        )
+        let results: [SelectedTextProbeResult] = [.unverifiedWindow, .focusedWindow(selection)]
+        for result in results {
+            let decision = await SinglePressLookupCoordinator.resolve(
+                request: request,
+                accessibilityProbe: { request in
+                    SinglePressLookupRouter.resolveAccessibility(
+                        mouseLocation: request.mouseLocation,
+                        probeResult: result
+                    )
+                },
+                clipboardProbe: { _ in
+                    XCTFail("Copying would bring back the focused window's selection")
+                    return nil
+                },
+                loadOCRCandidate: { $0.mouseLocation },
+                routeResolved: { XCTAssertEqual($0, .ocr) }
+            )
+            guard case .ocr(let point) = decision else { return XCTFail("Expected OCR") }
+            XCTAssertEqual(point, request.mouseLocation)
+        }
+    }
+
     func testScreenChangeDuringAXRejectsSelectionWithoutClipboardOrOCRFallback() async {
         var isCurrent = true
         var fallbackCount = 0
@@ -931,9 +1021,9 @@ final class SinglePressLookupCoordinatorTests: XCTestCase {
     }
 
     private func uncertainAccessibilityResolution() -> SinglePressLookupResolution {
-        SinglePressLookupResolution(
-            intent: .ocrWord,
-            shouldTryClipboardFallback: true
+        SinglePressLookupRouter.resolveAccessibility(
+            mouseLocation: .zero,
+            probeResult: .focusedWindow(nil)
         )
     }
 

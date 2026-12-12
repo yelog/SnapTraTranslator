@@ -11,6 +11,23 @@ nonisolated enum SinglePressLookupRouter {
     private static let maximumSelectionBoundsArea: CGFloat = 180_000
     private static let maximumSelectionBoundsHeight: CGFloat = 320
 
+    static func resolveAccessibility(
+        mouseLocation: CGPoint,
+        probeResult: SelectedTextProbeResult
+    ) -> SinglePressLookupResolution {
+        guard case .focusedWindow(let snapshot) = probeResult else {
+            return SinglePressLookupResolution(intent: .ocrWord, shouldTryClipboardFallback: false)
+        }
+        let rejection = selectedTextRejectionReason(mouseLocation: mouseLocation, selectionSnapshot: snapshot)
+        if let snapshot, rejection == nil {
+            return SinglePressLookupResolution(intent: .selectedTextSentence(snapshot), shouldTryClipboardFallback: false)
+        }
+        return SinglePressLookupResolution(
+            intent: .ocrWord,
+            shouldTryClipboardFallback: ClipboardFallbackPolicy.shouldTryAfterAccessibilityRejection(rejection)
+        )
+    }
+
     static func resolve(
         mouseLocation: CGPoint,
         isSelectedTextTranslationSupported: Bool,
@@ -51,16 +68,21 @@ nonisolated enum SinglePressLookupRouter {
             return nil
         }
 
-        guard !hasKnownSelectedRange(selectionSnapshot.selectedRange) else {
-            return nil
+        let range = selectionSnapshot.selectedRange
+        let hasRange = SelectedTextProbePolicy.isKnown(range)
+        if hasRange, let pointerRange = selectionSnapshot.pointerRange,
+           SelectedTextProbePolicy.isKnown(pointerRange) {
+            return NSIntersectionRange(range, pointerRange).length > 0 ? nil : "mouseOutsideSelection"
         }
 
+        // Some apps expose a valid selection but no usable position. Preserve
+        // selection translation in this case only after the window check.
         guard let bounds = selectionSnapshot.bounds else {
-            return "missingBounds"
+            return hasRange ? nil : "missingBounds"
         }
 
         guard isTrustedSelectionBounds(bounds) else {
-            return "untrustedBounds"
+            return hasRange ? nil : "untrustedBounds"
         }
 
         let hitRect = bounds.insetBy(dx: -selectionHitSlop, dy: -selectionHitSlop)
@@ -89,13 +111,11 @@ nonisolated enum SinglePressLookupRouter {
         }
     }
 
-    private static func hasKnownSelectedRange(_ range: NSRange) -> Bool {
-        range.location != NSNotFound && range.length > 0
-    }
-
     private static func isTrustedSelectionBounds(_ bounds: CGRect) -> Bool {
         guard !bounds.isNull,
               !bounds.isEmpty,
+              bounds.origin.x.isFinite,
+              bounds.origin.y.isFinite,
               bounds.width.isFinite,
               bounds.height.isFinite,
               bounds.width > 0,

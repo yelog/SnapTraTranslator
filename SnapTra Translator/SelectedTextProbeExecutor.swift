@@ -76,6 +76,7 @@ nonisolated struct SelectedTextScreenConfiguration: Equatable, Sendable {
 nonisolated struct SelectedTextProbeRequest: Equatable, Sendable {
     let mouseLocation: CGPoint
     let accessibilityPoint: CGPoint
+    let windowNumber: Int?
     let frontmostApplicationProcessIdentifier: pid_t?
     let sourceAppIdentifier: String?
     let screenConfiguration: SelectedTextScreenConfiguration
@@ -84,10 +85,12 @@ nonisolated struct SelectedTextProbeRequest: Equatable, Sendable {
         mouseLocation: CGPoint,
         frontmostApplicationProcessIdentifier: pid_t?,
         sourceAppIdentifier: String?,
-        screenConfiguration: SelectedTextScreenConfiguration
+        screenConfiguration: SelectedTextScreenConfiguration,
+        windowNumber: Int? = nil
     ) {
         self.mouseLocation = mouseLocation
         self.accessibilityPoint = screenConfiguration.accessibilityPoint(from: mouseLocation)
+        self.windowNumber = windowNumber
         self.frontmostApplicationProcessIdentifier = frontmostApplicationProcessIdentifier
         self.sourceAppIdentifier = sourceAppIdentifier
         self.screenConfiguration = screenConfiguration
@@ -101,8 +104,24 @@ nonisolated struct SelectedTextProbeRequest: Equatable, Sendable {
             mouseLocation: mouseLocation,
             frontmostApplicationProcessIdentifier: frontmostApplication?.processIdentifier,
             sourceAppIdentifier: frontmostApplication?.bundleIdentifier,
-            screenConfiguration: screenConfiguration
+            screenConfiguration: screenConfiguration,
+            windowNumber: externalWindowNumber(at: mouseLocation)
         )
+    }
+
+    @MainActor
+    static func externalWindowNumber(at point: CGPoint) -> Int? {
+        let number = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
+        guard number > 0, NSApp.window(withWindowNumber: number) == nil else { return nil }
+        return number
+    }
+
+    @MainActor
+    var hasCurrentSourceWindow: Bool {
+        guard let windowNumber, let frontmostApplicationProcessIdentifier else { return false }
+        return hasCurrentScreenConfiguration
+            && NSWorkspace.shared.frontmostApplication?.processIdentifier == frontmostApplicationProcessIdentifier
+            && Self.externalWindowNumber(at: mouseLocation) == windowNumber
     }
 
     @MainActor
@@ -248,6 +267,7 @@ nonisolated struct SelectedTextProbeCandidate {
     let commitSelectionContext: (NSRange, String, SelectedTextProbeRange?) -> UUID?
     let selectedText: () -> String?
     let selectedRange: () -> SelectedTextProbeRange?
+    let rangeAtPointer: () -> NSRange?
     let selectedTextMarkerRange: () -> SelectedTextProbeMarkerRange?
 
     init(
@@ -256,6 +276,7 @@ nonisolated struct SelectedTextProbeCandidate {
         commitSelectionContext: @escaping (NSRange, String, SelectedTextProbeRange?) -> UUID? = { _, _, _ in nil },
         selectedText: @escaping () -> String?,
         selectedRange: @escaping () -> SelectedTextProbeRange?,
+        rangeAtPointer: @escaping () -> NSRange? = { nil },
         selectedTextMarkerRange: @escaping () -> SelectedTextProbeMarkerRange?
     ) {
         self.context = context
@@ -263,7 +284,19 @@ nonisolated struct SelectedTextProbeCandidate {
         self.commitSelectionContext = commitSelectionContext
         self.selectedText = selectedText
         self.selectedRange = selectedRange
+        self.rangeAtPointer = rangeAtPointer
         self.selectedTextMarkerRange = selectedTextMarkerRange
+    }
+}
+
+// Only a verified focus match may fall back to copying when AX has no selection.
+nonisolated enum SelectedTextProbeResult: Sendable {
+    case unverifiedWindow
+    case focusedWindow(SelectedTextSnapshot?)
+
+    var snapshot: SelectedTextSnapshot? {
+        guard case .focusedWindow(let snapshot) = self else { return nil }
+        return snapshot
     }
 }
 
@@ -275,7 +308,7 @@ nonisolated enum SelectedTextProbePolicy {
         normalizeBounds: (CGRect) -> CGRect,
         diagnostics: SelectedTextDiagnostics = .system,
         isCancelled: () -> Bool = { false },
-        allowsReplacementContext: Bool = true
+        canCaptureReplacement: (SelectedTextSnapshot) -> Bool = { _ in true }
     ) -> SelectedTextSnapshot? {
         for candidate in candidates {
             guard !isCancelled() else { return nil }
@@ -283,113 +316,69 @@ nonisolated enum SelectedTextProbePolicy {
             diagnostics.log("\(candidate.context) \(candidate.debugSummary())")
 
             guard !isCancelled() else { return nil }
-            let directRawText = candidate.selectedText()
-            let directText = normalized(directRawText)
+            var rawText = candidate.selectedText()
+            var text = normalized(rawText)
 
             guard !isCancelled() else { return nil }
             let range = candidate.selectedRange()
-            let selectedRange = range?.range
-                ?? NSRange(
-                    location: NSNotFound,
-                    length: directText?.utf16.count ?? 0
-                )
-            let hasKnownRange = isKnown(selectedRange)
-
-            if let directText, hasKnownRange {
-                let rawText = directRawText ?? directText
-                return makeSnapshot(
-                    text: directText,
-                    rawText: rawText,
-                    selectedRange: selectedRange,
-                    bounds: nil,
-                    sourceAppIdentifier: sourceAppIdentifier,
-                    sourceProcessIdentifier: sourceProcessIdentifier,
-                    replacementContextID: allowsReplacementContext
-                        ? candidate.commitSelectionContext(selectedRange, rawText, range)
-                        : nil
-                )
+            if text == nil, let range {
+                guard !isCancelled() else { return nil }
+                rawText = range.string()
+                text = normalized(rawText)
             }
 
-            var resolvedText = directText
-            var resolvedRawText = directRawText
-            if resolvedText == nil, let range {
+            lazy var markerRange = candidate.selectedTextMarkerRange()
+            if text == nil {
                 guard !isCancelled() else { return nil }
-                let rangeRawText = range.string()
-                resolvedRawText = rangeRawText
-                resolvedText = normalized(rangeRawText)
-                if let resolvedText, hasKnownRange {
-                    let rawText = rangeRawText ?? resolvedText
-                    return makeSnapshot(
-                        text: resolvedText,
-                        rawText: rawText,
-                        selectedRange: selectedRange,
-                        bounds: nil,
-                        sourceAppIdentifier: sourceAppIdentifier,
-                        sourceProcessIdentifier: sourceProcessIdentifier,
-                        replacementContextID: allowsReplacementContext
-                            ? candidate.commitSelectionContext(selectedRange, rawText, range)
-                            : nil
-                    )
+                if let markerRange {
+                    guard !isCancelled() else { return nil }
+                    rawText = markerRange.string()
+                    text = normalized(rawText)
+                    if text == nil {
+                        guard !isCancelled() else { return nil }
+                        rawText = markerRange.attributedString()?.string
+                        text = normalized(rawText)
+                    }
+                }
+            }
+
+            guard let text, let rawText else { continue }
+            let selectedRange = range?.range ?? NSRange(location: NSNotFound, length: text.utf16.count)
+            // Compare offsets from the same AX element. A multiline bounding box can
+            // cover unselected characters on the first and last lines.
+            guard !isCancelled() else { return nil }
+            var pointerRange: NSRange?
+            if isKnown(selectedRange), let result = candidate.rangeAtPointer(), isKnown(result) {
+                pointerRange = result
+            }
+
+            var bounds: CGRect?
+            if pointerRange == nil {
+                guard !isCancelled() else { return nil }
+                bounds = normalizedBounds(range?.bounds(), normalizeBounds: normalizeBounds)
+                if bounds == nil {
+                    guard !isCancelled() else { return nil }
+                    if let markerRange {
+                        guard !isCancelled() else { return nil }
+                        bounds = normalizedBounds(markerRange.bounds(), normalizeBounds: normalizeBounds)
+                    }
                 }
             }
 
             guard !isCancelled() else { return nil }
-            let markerRange = candidate.selectedTextMarkerRange()
-
-            if resolvedText == nil, let markerRange {
-                guard !isCancelled() else { return nil }
-                resolvedRawText = markerRange.string()
-                resolvedText = normalized(resolvedRawText)
-
-                if resolvedText == nil {
-                    guard !isCancelled() else { return nil }
-                    resolvedRawText = markerRange.attributedString()?.string
-                    resolvedText = normalized(resolvedRawText)
-                }
-            }
-
-            guard let resolvedText else {
-                diagnostics.log("\(candidate.context) no selected text value")
-                continue
-            }
-
-            var resolvedBounds: CGRect?
-            if !hasKnownRange {
-                if let range {
-                    guard !isCancelled() else { return nil }
-                    resolvedBounds = normalizedBounds(
-                        range.bounds(),
-                        normalizeBounds: normalizeBounds
-                    )
-                }
-
-                if resolvedBounds == nil, let markerRange {
-                    guard !isCancelled() else { return nil }
-                    resolvedBounds = normalizedBounds(
-                        markerRange.bounds(),
-                        normalizeBounds: normalizeBounds
-                    )
-                }
-            }
-
-            guard !isCancelled() else { return nil }
-            let rawText = resolvedRawText ?? resolvedText
-            return makeSnapshot(
-                text: resolvedText,
-                rawText: rawText,
-                selectedRange: NSRange(
-                    location: selectedRange.location,
-                    length: selectedRange.location == NSNotFound
-                        ? resolvedText.utf16.count
-                        : selectedRange.length
-                ),
-                bounds: resolvedBounds,
+            var snapshot = SelectedTextSnapshot(
+                text: text,
+                selectedRange: selectedRange,
+                bounds: bounds,
                 sourceAppIdentifier: sourceAppIdentifier,
+                rawText: rawText,
                 sourceProcessIdentifier: sourceProcessIdentifier,
-                replacementContextID: allowsReplacementContext
-                    ? candidate.commitSelectionContext(selectedRange, rawText, range)
-                    : nil
+                pointerRange: pointerRange
             )
+            if canCaptureReplacement(snapshot) {
+                snapshot.replacementContextID = candidate.commitSelectionContext(selectedRange, rawText, range)
+            }
+            return snapshot
         }
 
         return nil
@@ -401,8 +390,8 @@ nonisolated enum SelectedTextProbePolicy {
         return normalized.isEmpty ? nil : normalized
     }
 
-    private static func isKnown(_ range: NSRange) -> Bool {
-        range.location != NSNotFound && range.length > 0
+    static func isKnown(_ range: NSRange) -> Bool {
+        range.location >= 0 && range.length > 0 && range.location <= Int.max - range.length
     }
 
     private static func normalizedBounds(
@@ -413,25 +402,5 @@ nonisolated enum SelectedTextProbePolicy {
         let normalized = normalizeBounds(bounds)
         guard normalized.width > 0, normalized.height > 0 else { return nil }
         return normalized
-    }
-
-    private static func makeSnapshot(
-        text: String,
-        rawText: String,
-        selectedRange: NSRange,
-        bounds: CGRect?,
-        sourceAppIdentifier: String?,
-        sourceProcessIdentifier: pid_t?,
-        replacementContextID: UUID? = nil
-    ) -> SelectedTextSnapshot {
-        SelectedTextSnapshot(
-            text: text,
-            selectedRange: selectedRange,
-            bounds: bounds,
-            sourceAppIdentifier: sourceAppIdentifier,
-            rawText: rawText,
-            sourceProcessIdentifier: sourceProcessIdentifier,
-            replacementContextID: replacementContextID
-        )
     }
 }
