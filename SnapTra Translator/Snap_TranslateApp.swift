@@ -9,7 +9,6 @@ import AppKit
 import Combine
 import SwiftUI
 import SwiftData
-import Translation
 import os.log
 
 @main
@@ -39,20 +38,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var backgroundActivityToken: NSObjectProtocol?
     @MainActor private lazy var model: AppModel = {
         // Keep the app model and UpdateChecker on the same settings instance.
-        AppModel(settings: SettingsStore.shared, modelContext: modelContainer.mainContext)
+        AppModel(
+            settings: SettingsStore.shared,
+            modelContext: modelContainer.mainContext,
+            // A failure to load the history database must not silently turn
+            // explicit bookmarks into temporary, session-only records.
+            favoritesInMemory: isRunningTests
+        )
     }()
     private var cancellables = Set<AnyCancellable>()
     private var statusItem: NSStatusItem?
     private var settingsWindowController: SettingsWindowController?
-    private var visibilityTask: Task<Void, Never>?
-    private var isManualWindowOpen = false
-    private var shouldShowWindowAfterPermissionGrant = false
-    private var hasCompletedInitialLanguageAvailabilityCheck = false
-    private var hasCompletedInitialSetup = false
 
     override init() {
         let schema = Schema([WordRecord.self])
-        let persistentConfiguration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
+        let persistentConfiguration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: isRunningTests)
         do {
             modelContainer = try ModelContainer(for: schema, configurations: [persistentConfiguration])
             modelContainerDidFallBackToMemory = false
@@ -81,6 +81,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     // Store menu items that need state updates
+    private weak var shortcutTitleItem: NSMenuItem?
+    private weak var gestureMenuItem: NSMenuItem?
     private weak var pronunciationMenuItem: NSMenuItem?
     private weak var wordPronunciationMenuItem: NSMenuItem?
     private weak var sentencePronunciationMenuItem: NSMenuItem?
@@ -129,19 +131,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         MemoryMonitor.shared.start()
         configureStatusItem()
-        checkPermissionGrantRestart()
-
-        model.permissions.$status
-            .sink { [weak self] _ in
-                self?.scheduleVisibilityUpdate()
-            }
-            .store(in: &cancellables)
-
-        model.settings.$continuousTranslation
-            .sink { [weak self] _ in
-                self?.scheduleVisibilityUpdate()
-            }
-            .store(in: &cancellables)
 
         model.settings.$playWordPronunciation
             .combineLatest(model.settings.$playSentencePronunciation)
@@ -151,13 +140,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 Task { @MainActor in
                     self?.updateDynamicMenuItems()
                 }
-            }
-            .store(in: &cancellables)
-
-        model.settings.$sourceLanguage
-            .combineLatest(model.settings.$targetLanguage)
-            .sink { [weak self] _, _ in
-                self?.scheduleVisibilityUpdate()
             }
             .store(in: &cancellables)
 
@@ -178,6 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             .store(in: &cancellables)
 
         model.settings.$showDockIcon
+            .dropFirst()
             .sink { [weak self] show in
                 Task { @MainActor in
                     self?.updateDockIconVisibility(show: show)
@@ -213,11 +196,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         UpdateChecker.shared.initialize()
         UpdateChecker.shared.startAutoCheckIfNeeded()
 
-        // Load initial setup state from UserDefaults
-        hasCompletedInitialSetup = UserDefaults.standard.bool(forKey: AppSettingKey.hasCompletedInitialSetup)
+        if !UserDefaults.standard.bool(forKey: AppSettingKey.hasCompletedInitialSetup) {
+            // A granted permission alone does not mean a lookup worked. Keep the
+            // guide available even when the app restarts after a permission grant.
+            model.$overlayState
+                .first(where: { ReadingGuide.hasUsableResult($0) })
+                .sink { _ in
+                    UserDefaults.standard.set(true, forKey: AppSettingKey.hasCompletedInitialSetup)
+                }
+                .store(in: &cancellables)
+            showSettingsWindow()
+        }
+    }
 
-        Task {
-            await refreshAndUpdateVisibility()
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard !isRunningTests else { return }
+        model.permissions.refreshStatus()
+        if #available(macOS 15.0, *), settingsWindow?.isVisible == true {
+            // Recheck downloaded language packs when returning from System Settings.
+            Task { _ = await model.refreshLanguageAvailabilityStatusForCurrentSettings() }
         }
     }
 
@@ -233,7 +230,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        isManualWindowOpen = true
         NSApp.setActivationPolicy(.regular)
         if let window = settingsWindow, window.isVisible {
             window.makeKeyAndOrderFront(nil)
@@ -245,13 +241,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func windowWillClose(_ notification: Notification) {
-        hideDockIcon()
-    }
-
-    func windowDidBecomeKey(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow,
-              window == settingsWindow else { return }
-        isManualWindowOpen = true
+        guard let window = notification.object as? NSWindow, window == settingsWindow else { return }
+        if !model.settings.showDockIcon {
+            NSApp.setActivationPolicy(.accessory)
+        }
     }
 
     @MainActor private func configureStatusItem() {
@@ -294,12 +287,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let menu = NSMenu()
         menu.delegate = self
         
-        // Header section - SnapTra title (styled as header, not disabled item)
-        let titleItem = createHeaderMenuItem(title: "SnapTra")
+        let titleItem = NSMenuItem(title: "SnapTra", action: nil, keyEquivalent: "")
+        titleItem.isEnabled = false
         menu.addItem(titleItem)
-        
+        shortcutTitleItem = titleItem
+
+        let gestures = NSMenuItem(title: "", action: #selector(openSettingsWindow), keyEquivalent: "")
+        gestures.target = self
+        menu.addItem(gestures)
+        gestureMenuItem = gestures
+
         menu.addItem(.separator())
-        
+
+        let manual = NSMenuItem(title: L("Type to Translate…"), action: #selector(openManualTranslation), keyEquivalent: "")
+        manual.target = self
+        menu.addItem(manual)
+
+        let review = NSMenuItem(title: L("Review 3 Words"), action: #selector(openReview), keyEquivalent: "")
+        review.target = self
+        menu.addItem(review)
+        menu.addItem(.separator())
+
         // Status section - toggle items with checkmarks
         // Continuous translation toggle
         let continuousItem = NSMenuItem(
@@ -431,22 +439,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return menu
     }
     
-    /// Creates a header-style menu item that looks like a title rather than a disabled item
-    private func createHeaderMenuItem(title: String) -> NSMenuItem {
-        let item = NSMenuItem()
-        item.isEnabled = false
-        
-        // Use attributed string for better visual hierarchy
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-            .foregroundColor: NSColor.labelColor
-        ]
-        item.attributedTitle = NSAttributedString(string: title, attributes: attributes)
-        
-        return item
-    }
-
     @MainActor private func updateDynamicMenuItems() {
+        let guide = ReadingGuide(settings: model.settings)
+        shortcutTitleItem?.attributedTitle = NSAttributedString(
+            string: "SnapTra   ·   \(guide.key.shortcutLabel)",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                .foregroundColor: NSColor.labelColor,
+            ]
+        )
+        gestureMenuItem?.title = guide.summary
+        gestureMenuItem?.toolTip = L("Settings...")
+
         // Update pronunciation submenu item states
         wordPronunciationMenuItem?.state = model.settings.playWordPronunciation ? .on : .off
         sentencePronunciationMenuItem?.state = model.settings.playSentencePronunciation ? .on : .off
@@ -459,8 +463,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         continuousTranslationMenuItem?.state = model.settings.continuousTranslation ? .on : .off
         
         // Update provider info item to show both Word and Sentence providers
-        let wordProvider = model.settings.wordTTSProvider
-        let sentenceProvider = model.settings.sentenceTTSProvider
+        let wordProvider = model.settings.speechProvider(for: .word)
+        let sentenceProvider = model.settings.speechProvider(for: .sentence)
         let wordName = wordProvider == .apple ? L("System") : wordProvider.displayName
         let sentenceName = sentenceProvider == .apple ? L("System") : sentenceProvider.displayName
         let providerTitle = "\(L("Word")): \(wordName)  ·  \(L("Sentence")): \(sentenceName)"
@@ -500,6 +504,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     // When statusItem.menu is set, the system handles menu display automatically
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {}
 
+    @MainActor @objc private func openManualTranslation() {
+        // Present after the status menu closes so the input panel keeps focus.
+        DispatchQueue.main.async { [weak self] in self?.model.openManualTranslation() }
+    }
+
+    @MainActor @objc private func openReview() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            QuickReviewWindowController.show(service: self.model.learningService)
+        }
+    }
+
     @MainActor @objc private func toggleWordPronunciation() {
         model.settings.playWordPronunciation.toggle()
     }
@@ -534,7 +550,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @MainActor
     private func openSettings(initialTab: SettingsTab) {
-        isManualWindowOpen = true
         NSApp.setActivationPolicy(.regular)
         if let window = settingsWindow, window.isVisible {
             NotificationCenter.default.post(name: .switchSettingsTab, object: initialTab)
@@ -581,58 +596,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return image
     }
 
-    private func checkPermissionGrantRestart() {
-        let lastStatus = UserDefaults.standard.bool(forKey: AppSettingKey.lastScreenRecordingStatus)
-        let currentStatus = CGPreflightScreenCaptureAccess()
-        
-        if !lastStatus && currentStatus {
-            shouldShowWindowAfterPermissionGrant = true
-        }
-        
-        UserDefaults.standard.set(currentStatus, forKey: AppSettingKey.lastScreenRecordingStatus)
-    }
-
-    private func refreshAndUpdateVisibility() async {
-        await model.permissions.refreshStatusAsync()
-        await updateVisibilityFromCurrentState()
-    }
-
-    private func scheduleVisibilityUpdate() {
-        visibilityTask?.cancel()
-        visibilityTask = Task { [weak self] in
-            await self?.updateVisibilityFromCurrentState()
-        }
-    }
-
-    @MainActor
-    private func updateVisibilityFromCurrentState() async {
-        if hasCompletedInitialSetup {
-            return
-        }
-
-        var needsSettings = !model.permissions.status.screenRecording
-
-        if #available(macOS 15.0, *) {
-            let status = await model.refreshLanguageAvailabilityStatusForCurrentSettings(
-                retryTransientStatus: !hasCompletedInitialLanguageAvailabilityCheck
-            )
-            hasCompletedInitialLanguageAvailabilityCheck = true
-            needsSettings = needsSettings || status != .installed
-        }
-
-        if needsSettings {
-            showSettingsWindow()
-        } else if shouldShowWindowAfterPermissionGrant {
-            shouldShowWindowAfterPermissionGrant = false
-            isManualWindowOpen = true
-            showSettingsWindow()
-        } else if !isManualWindowOpen {
-            hideDockIcon()
-        }
-    }
-
     @MainActor
     private func showSettingsWindow(initialTab: SettingsTab = .general) {
+        if settingsWindowController != nil {
+            NotificationCenter.default.post(name: .switchSettingsTab, object: initialTab)
+        }
         let windowController = settingsWindowController ?? SettingsWindowController(model: model, initialTab: initialTab)
         settingsWindowController = windowController
         settingsWindow?.delegate = self
@@ -640,19 +608,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         windowController.showWindow(nil)
         settingsWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-    }
-
-    private func hideDockIcon() {
-        isManualWindowOpen = false
-        settingsWindow?.orderOut(nil)
-        if !model.settings.showDockIcon {
-            NSApp.setActivationPolicy(.accessory)
-        }
-        
-        if !hasCompletedInitialSetup && model.permissions.status.screenRecording {
-            hasCompletedInitialSetup = true
-            UserDefaults.standard.set(true, forKey: AppSettingKey.hasCompletedInitialSetup)
-        }
     }
 
     @MainActor

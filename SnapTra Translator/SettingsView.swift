@@ -227,7 +227,7 @@ struct HotkeyKeycapSelector: View {
             HStack(spacing: 8) {
                 button(for: SingleKey.leftShift)
 
-                Text(L("Hotkey"))
+                Text(selectedKey.shortcutLabel)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity)
@@ -260,50 +260,14 @@ struct HotkeyKeycapSelector: View {
             selectedKey = key
         } label: {
             HotkeyKeycapButton(
-                symbol: symbol(for: key),
-                tooltip: tooltip(for: key),
+                symbol: key.keycapSymbol,
+                tooltip: key.title,
                 isSelected: selectedKey == key
             )
         }
         .buttonStyle(.plain)
-    }
-
-    private func symbol(for key: SingleKey) -> String {
-        switch key {
-        case .leftShift, .rightShift:
-            return "⇧"
-        case .leftControl, .rightControl:
-            return "⌃"
-        case .leftOption, .rightOption:
-            return "⌥"
-        case .leftCommand, .rightCommand:
-            return "⌘"
-        case .fn:
-            return "Fn"
-        }
-    }
-
-    private func tooltip(for key: SingleKey) -> String {
-        switch key {
-        case .leftShift:
-            return L("Left Shift")
-        case .rightShift:
-            return L("Right Shift")
-        case .leftControl:
-            return L("Left Control")
-        case .rightControl:
-            return L("Right Control")
-        case .leftOption:
-            return L("Left Option")
-        case .rightOption:
-            return L("Right Option")
-        case .leftCommand:
-            return L("Left Command")
-        case .rightCommand:
-            return L("Right Command")
-        case .fn:
-            return "Fn"
-        }
+        .accessibilityLabel(key.title)
+        .accessibilityAddTraits(selectedKey == key ? .isSelected : [])
     }
 }
 

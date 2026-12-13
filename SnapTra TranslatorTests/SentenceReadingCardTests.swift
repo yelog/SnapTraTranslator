@@ -170,6 +170,10 @@ final class SentenceReadingCardTests: XCTestCase {
             XCTAssertNil(updated.sourceLanguageIdentifier)
             XCTAssertNil(updated.selectedTargetLanguageIdentifier)
             XCTAssertTrue(updated.languageOptions.isEmpty)
+            XCTAssertTrue(updated.isEditingUntranslatedText)
+            XCTAssertTrue(updated.requestedResults.isEmpty)
+            XCTAssertNil(updated.nativeResult.readableText)
+            XCTAssertFalse(updated.canRequestComparison)
         } catch {
             XCTFail("Failed to create model: \(error)")
         }
@@ -236,13 +240,15 @@ final class SentenceReadingCardTests: XCTestCase {
                 NSApp.postEvent(try event(.leftMouseUp), atStart: true)
                 parent.sendEvent(try event(.leftMouseDown))
             }
+            XCTAssertEqual(text.selectedRange(), range, "Double-click should select \(word)")
             let deadline = ContinuousClock.now + .seconds(1)
             while model.paragraphWordContent?.word != word, ContinuousClock.now < deadline {
                 await Task.yield()
             }
             let content = try XCTUnwrap(model.paragraphWordContent)
             XCTAssertEqual(content.word, word)
-            XCTAssertEqual(text.selectedRange(), range)
+            let visible = try XCTUnwrap(textView(containing: word, in: root))
+            XCTAssertEqual(visible.selectedRange(), range, "Showing a word card should preserve the selection of \(word)")
             return content
         }
 
@@ -708,12 +714,14 @@ final class SentenceReadingCardTests: XCTestCase {
 
         try clickComparison(trailingOffset: 73)
         try await waitForLayout { textViews(in: root).map(\.string) == [updatedSystem] }
-        let currentLookup = model.activeLookupID
         let edited = "Use elemental weaknesses to deal more damage."
         model.updateParagraphOriginalText(edited)
-        try await waitForLayout { textViews(in: root).contains { $0.string == edited } }
-        XCTAssertEqual(Set(textViews(in: root).map(\.string)), Set([edited, updatedSystem]))
-        XCTAssertEqual(model.activeLookupID, currentLookup)
+        // Before resubmitting, only the editor should remain. Do not let the
+        // previous sentence's translation or its copy action survive an edit.
+        try await waitForLayout { textViews(in: root).map(\.string) == [edited] }
+        XCTAssertEqual(textViews(in: root).map(\.string), [edited])
+        XCTAssertNil(model.activeLookupID)
+        XCTAssertFalse(model.settings.showsAllSentenceTranslations)
 
         // Retranslate the same text without contacting providers, then reopen the panel
         // after a single-source lookup. Only pressing the disclosure should change the preference.
@@ -1039,5 +1047,278 @@ final class WordLookupTextViewTests: XCTestCase {
         let glyphRange = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
         let rect = layout.boundingRect(forGlyphRange: glyphRange, in: container)
         return NSPoint(x: rect.midX + view.textContainerOrigin.x, y: rect.midY + view.textContainerOrigin.y)
+    }
+}
+
+extension SentenceReadingCardTests {
+    func testContextUsesExactOccurrenceAndExcludesNeighboringSentences() throws {
+        let line = "The charge is $10. Please charge the battery. Wait here."
+        let hit = (line as NSString).range(of: "charge", options: .backwards)
+        let context = try XCTUnwrap(WordReadingContext(word: "charge", line: line, token: hit))
+        XCTAssertEqual(context.text, "Please charge the battery.")
+        XCTAssertFalse(context.isFragment)
+        XCTAssertEqual((context.text as NSString).substring(with: context.hit), "charge")
+        let fragment = "🔋 please charge the"
+        let excerpt = try XCTUnwrap(WordReadingContext(
+            word: "charge", line: fragment, token: (fragment as NSString).range(of: "charge")
+        ))
+        XCTAssertTrue(excerpt.isFragment)
+        XCTAssertEqual((excerpt.text as NSString).substring(with: excerpt.hit), "charge")
+        XCTAssertNil(WordReadingContext(word: "charge", line: "charge", token: NSRange(location: 0, length: 6)))
+        XCTAssertNil(WordReadingContext(word: "charge", line: line, token: NSRange(location: 0, length: 6)))
+        XCTAssertNil(WordReadingContext(word: "charge", line: line, token: nil))
+    }
+
+    func testWordContextRequiresConsentBeforeSendingAndCanReturnWithoutLookup() throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        model.settings.continuousTranslation = false
+        model.settings.sentenceTranslationSources = [
+            .init(id: UUID(), type: .youdao, isEnabled: true),
+            .init(id: UUID(), type: .google, isEnabled: true),
+        ]
+        model.settings.requestsSentenceTranslationsInParallel = false
+        let line = "The hotel will not charge you."
+        let anchor = CGPoint(x: 380, y: 360)
+        var word = OverlayContent(word: "charge", phonetic: nil, primaryTranslationState: .ready("收费", isFallback: false),
+                                  usesCompactPrimaryTranslationStyle: true)
+        word.readingContext = try XCTUnwrap(WordReadingContext(
+            word: word.word, line: line, token: (line as NSString).range(of: word.word),
+            sourceRect: CGRect(x: 200, y: 350, width: 300, height: 24)
+        ))
+        model.updateOverlay(state: .result(word), anchor: anchor)
+        model.showWordContext()
+        guard case .paragraphResult(let preview) = model.overlayState else { return XCTFail("Missing preview") }
+        XCTAssertEqual(preview.contextRecipients, [model.settings.sentenceDestination(.youdao)])
+        XCTAssertEqual(preview.originalText, line)
+        XCTAssertFalse(preview.canRequestComparison)
+        XCTAssertTrue(preview.requestedResults.isEmpty)
+        XCTAssertTrue(preview.showsOriginalForReview)
+        XCTAssertEqual(model.overlayAnchor, anchor)
+        XCTAssertEqual(model.activeParagraphRect, word.readingContext?.sourceRect)
+        XCTAssertNil(model.visibleSourceHighlightFrame)
+        XCTAssertNil(model.activePronunciationRequest)
+        model.settings.requestsSentenceTranslationsInParallel = true
+        model.confirmContextTranslation(preview)
+        guard case .paragraphResult(let updated) = model.overlayState else { return XCTFail("Missing update") }
+        XCTAssertEqual(updated.contextRecipients.count, 2)
+        XCTAssertTrue(updated.requestedResults.isEmpty)
+        model.editReviewedOriginal()
+        model.updateParagraphOriginalText("The hotel will charge you.")
+        model.submitParagraphOriginalText()
+        guard case .paragraphResult(let edited) = model.overlayState else { return XCTFail("Missing edited preview") }
+        XCTAssertEqual(edited.originalText, "The hotel will charge you.")
+        XCTAssertTrue(edited.requestedResults.isEmpty)
+        XCTAssertFalse(edited.isManualInputFallback)
+        model.confirmContextTranslation(preview)
+        XCTAssertEqual(model.overlayState, .paragraphResult(edited))
+        model.returnToWord()
+        XCTAssertEqual(model.overlayState, .result(word))
+        XCTAssertNil(model.activeParagraphRect)
+        XCTAssertTrue(model.isTapKeptOverlayPresented)
+        model.handleTapKeptOverlayMouseMoved(to: try XCTUnwrap(model.overlayWindowController.visibleFrame).origin)
+        XCTAssertEqual(model.overlayState, .result(word))
+    }
+
+    func testReselectingWordContextReplacesConsentAndNeverAutoReadsTheNewSelection() throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        model.settings.playSentencePronunciation = true
+        model.settings.sentenceTTSProvider = .google
+        model.settings.sentenceTranslationSources = [.init(id: UUID(), type: .youdao, isEnabled: true)]
+        let word = OverlayContent(
+            word: "charge", phonetic: nil, primaryTranslationState: .ready("收费", isFallback: false),
+            usesCompactPrimaryTranslationStyle: true
+        )
+        let first = try XCTUnwrap(OverlayState.result(word).wordForRegionReselection)
+        model.presentWordContext(first, text: "The hotel will charge")
+        guard case .paragraphResult(let old) = model.overlayState else { return XCTFail("Missing preview") }
+        let oldID = try XCTUnwrap(model.activeLookupID)
+        let snapshot = try XCTUnwrap(model.overlayState.wordForRegionReselection)
+        model.presentWordContext(snapshot, text: "The hotel will not charge you.")
+        guard case .paragraphResult(let new) = model.overlayState else { return XCTFail("Missing selection") }
+        XCTAssertNotEqual(model.activeLookupID, oldID)
+        XCTAssertEqual(new.originalText, "The hotel will not charge you.")
+        XCTAssertEqual(new.contextRecipients, [model.settings.sentenceDestination(.youdao)])
+        XCTAssertTrue(new.requestedResults.isEmpty)
+        model.confirmContextTranslation(old)
+        XCTAssertEqual(model.overlayState, .paragraphResult(new))
+        model.playOverlayPronunciation(kind: .sentence)
+        XCTAssertNil(model.activePronunciationRequest)
+        model.returnToWord()
+        XCTAssertEqual(model.overlayState, .result(word))
+        XCTAssertNil(OverlayState.paragraphLoading.wordForRegionReselection)
+    }
+
+    func testImagePreviewSurvivesReleaseDuringCaptureAndEscapeClearsTheRequest() throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        model.settings.continuousTranslation = true
+        model.settings.sentenceTranslationPresentationMode = .imageTranslation
+        model.settings.updateImageTranslationSource(provider: .baidu, isEnabled: true)
+        model.handleHotkeyTrigger()
+        let id = try XCTUnwrap(model.activeLookupID)
+        let rect = CGRect(x: 220, y: 250, width: 300, height: 30)
+        model.setParagraphSourceRegion(rect, selectionMode: .manualRegion)
+        model.overlayState = .paragraphLoading
+        model.handlePersistentSentenceOverlayRelease()
+        XCTAssertTrue(model.isParagraphOverlayPinned)
+        XCTAssertFalse(model.overlayWindowController.isVisible)
+        var preview = ParagraphOverlayContent(translationState: .failed(""), showsNativeTranslation: false)
+        preview.pendingImage = PendingImageTranslation(
+            id: id, data: Data(), rect: rect, languages: .fixed(sourceIdentifier: "en", targetIdentifier: "fr"),
+            configuration: model.settings.imageTranslationProviderConfiguration(for: .baidu)
+        )
+        model.updateOverlay(state: .paragraphResult(preview))
+        XCTAssertTrue(model.overlayWindowController.isVisible)
+        let escape = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53
+        ))
+        XCTAssertTrue(model.handleOverlayEscapeKey(escape))
+        XCTAssertNil(model.activeLookupID)
+        model.confirmImageTranslation(id: id)
+        XCTAssertEqual(model.overlayState, .idle)
+    }
+
+    func testReadOnlyReviewDoesNotInvalidateReplacementOrChangeSettings() throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        model.settings.hideOriginalTextInSentenceOverlay = true
+        model.isParagraphOverlayPinned = true
+        let before = ParagraphOverlayContent(originalText: "Please charge the battery.", translationState: .ready("请给电池充电。"))
+        model.updateOverlay(state: .paragraphResult(before), anchor: CGPoint(x: 400, y: 400))
+        model.toggleOriginalReview()
+        guard case .paragraphResult(let reviewed) = model.overlayState else { return XCTFail("Missing review") }
+        XCTAssertTrue(reviewed.showsOriginalForReview)
+        XCTAssertFalse(reviewed.isManualInputFallback)
+        XCTAssertEqual(reviewed.replacementText(for: .native), "请给电池充电。")
+        let visibility = ParagraphOriginalVisibilityPolicy.resolve(
+            hasOriginalText: true, isParagraphOverlayPinned: true, hidesOriginalTextSetting: true,
+            isOriginalEditorExpanded: false, reviewsOriginal: true
+        )
+        XCTAssertTrue(visibility.showsOriginalTextRegion)
+        XCTAssertFalse(visibility.usesEditableOriginalText)
+        model.toggleOriginalReview()
+        XCTAssertEqual(model.overlayState, .paragraphResult(before))
+        model.toggleOriginalReview()
+        model.editReviewedOriginal()
+        guard case .paragraphResult(let editing) = model.overlayState else { return XCTFail("Missing editor") }
+        XCTAssertNil(editing.replacementText(for: .native))
+        XCTAssertTrue(model.settings.hideOriginalTextInSentenceOverlay)
+    }
+
+    func testOnlyConfirmedTapOffersWordRecoveryInEitherOrder() throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        model.settings.keepWordOverlayAfterTap = true
+        model.settings.selectedTextTranslationEnabled = false
+        let anchor = CGPoint(x: 333, y: 333)
+        model.handleHotkeyTrigger()
+        let firstID = try XCTUnwrap(model.activeLookupID)
+        model.recordWordFailure(.noWord, lookupID: firstID, anchor: anchor)
+        XCTAssertEqual(model.overlayState, .idle)
+        model.handleHotkeyRelease()
+        XCTAssertEqual(model.overlayState, .idle)
+        for first in [true, false] {
+            model.handleHotkeyTrigger()
+            let lookup = try XCTUnwrap(model.activeLookupID)
+            if !first { model.handleHotkeyTapRelease() }
+            model.recordWordFailure(.captureFailed, lookupID: lookup, anchor: anchor)
+            if first { model.handleHotkeyTapRelease() }
+            guard case .paragraphResult(let recovery) = model.overlayState else { return XCTFail("Missing recovery") }
+            XCTAssertTrue(recovery.isManualTextEntry)
+            XCTAssertEqual(recovery.entryReason, .captureFailed)
+            XCTAssertTrue(model.isParagraphOverlayPinned)
+            XCTAssertEqual(model.overlayAnchor, anchor)
+            model.recordWordFailure(.permission, lookupID: firstID, anchor: .zero)
+            XCTAssertEqual(model.overlayState, .paragraphResult(recovery))
+            model.dismissOverlay()
+        }
+        model.settings.ocrSentenceTranslationEnabled = false
+        model.handleHotkeyTrigger()
+        model.recordWordFailure(.noWord, lookupID: try XCTUnwrap(model.activeLookupID), anchor: anchor)
+        model.handleHotkeyDoubleTap()
+        model.handlePersistentSentenceOverlayRelease()
+        XCTAssertEqual(model.overlayState, .idle)
+        model.openManualTranslation()
+        guard case .paragraphResult(let manual) = model.overlayState else { return XCTFail("Missing menu input") }
+        XCTAssertTrue(manual.isManualTextEntry)
+        XCTAssertNil(manual.entryReason.message)
+        XCTAssertTrue(model.overlayWindowController.isVisible)
+        XCTAssertNil(model.activePronunciationRequest)
+    }
+
+    func testLocalQueriesFilterEveryProviderWithoutReplacingPreferences() throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        let settings = model.settings
+        settings.wordTTSProvider = .google
+        settings.sentenceTTSProvider = .youdao
+        settings.dictionarySources = [.system, .ecdict, .google, .youdao, .freeDictionaryAPI].map {
+            DictionarySource(id: UUID(), name: $0.rawValue, type: $0, isEnabled: true)
+        }
+        settings.sentenceTranslationSources = [.ollama, .native, .google].map {
+            SentenceTranslationSource(id: UUID(), type: $0, isEnabled: true)
+        }
+        settings.requestsSentenceTranslationsInParallel = true
+        settings.sentenceTranslationPresentationMode = .imageTranslation
+        settings.updateImageTranslationSource(provider: .baidu, isEnabled: true)
+        model.openManualTranslation()
+        let id = try XCTUnwrap(model.activeLookupID)
+        let image = PendingImageTranslation(id: id, data: Data([0]), rect: .zero,
+                                           languages: .fixed(sourceIdentifier: "en", targetIdentifier: "fr"),
+                                           configuration: settings.imageTranslationProviderConfiguration(for: .baidu))
+        XCTAssertTrue(image.canSend(using: settings, lookupID: id))
+        XCTAssertFalse(image.canSend(using: settings, lookupID: UUID()))
+        settings.localQueriesOnly = true
+        XCTAssertEqual(model.overlayState, .idle)
+        XCTAssertEqual(settings.availableDictionarySources.map(\.type), [.system, .ecdict])
+        XCTAssertEqual(settings.initialSentenceTranslationSources.map(\.type), [.native])
+        XCTAssertEqual(settings.speechProvider(for: .word), .apple)
+        XCTAssertEqual(settings.speechProvider(for: .sentence), .apple)
+        XCTAssertFalse(image.canSend(using: settings, lookupID: id))
+        settings.localQueriesOnly = false
+        XCTAssertEqual(settings.availableDictionarySources, settings.dictionarySources)
+        XCTAssertEqual(settings.initialSentenceTranslationSources.map(\.type), [.ollama, .native, .google])
+        XCTAssertEqual(settings.speechProvider(for: .word), .google)
+        XCTAssertEqual(settings.speechProvider(for: .sentence), .youdao)
+        settings.updateImageTranslationProviderConfiguration(for: .baidu, appID: "", endpoint: "https://new.example/image")
+        XCTAssertFalse(image.canSend(using: settings, lookupID: id))
+        XCTAssertEqual(SettingsStore.endpointLabel("https://user:pass@example.org/private?token=abc", provider: "Example"),
+                       "Example · example.org")
+    }
+
+    func testOnDeviceModeHasNoOnlineRetryWhenSystemTranslationIsOff() throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        let online = SentenceTranslationSource(id: UUID(), type: .youdao, isEnabled: true)
+        model.settings.sentenceTranslationSources = [
+            online,
+            .init(id: UUID(), type: .ollama, isEnabled: true),
+            .init(id: UUID(), type: .native, isEnabled: false),
+        ]
+        model.settings.requestsSentenceTranslationsInParallel = true
+        model.settings.localQueriesOnly = true
+        model.openManualTranslation()
+        model.updateParagraphOriginalText("The hotel will not charge you.")
+        model.submitParagraphOriginalText()
+        let id = try XCTUnwrap(model.activeLookupID)
+        guard case .paragraphResult(let panel) = model.overlayState,
+              case .failed(let explanation) = panel.translationState else {
+            return XCTFail("Expected an explanation of the missing local service")
+        }
+        XCTAssertFalse(explanation.isEmpty)
+        XCTAssertTrue(panel.requestedResults.isEmpty)
+        XCTAssertTrue(panel.unrequestedSources(in: model.settings.availableSentenceSources).isEmpty)
+        XCTAssertFalse(model.requestSentenceComparison(
+            online, destination: model.settings.sentenceDestination(.youdao), lookupID: id
+        ))
+        XCTAssertEqual(model.overlayState, .paragraphResult(panel))
+        model.settings.localQueriesOnly = false
+        XCTAssertEqual(model.overlayState, .idle)
+        XCTAssertFalse(model.requestSentenceComparison(
+            online, destination: model.settings.sentenceDestination(.youdao), lookupID: id
+        ))
     }
 }

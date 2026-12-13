@@ -9,6 +9,8 @@ struct RecognizedWord: Equatable {
     var text: String
     var boundingBox: CGRect
     var contextText: String? = nil
+    var contextRange: NSRange? = nil
+    var contextBounds: CGRect? = nil
 }
 
 struct RecognizedTextLine: Equatable {
@@ -251,7 +253,9 @@ final class OCRService {
             return RecognizedWord(
                 text: String(substring),
                 boundingBox: boundingBox,
-                contextText: contextText
+                contextText: contextText,
+                contextRange: NSRange(refinedRange, in: text),
+                contextBounds: textBoundingBox
             )
         }
     }

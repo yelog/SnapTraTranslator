@@ -369,6 +369,9 @@ final class SettingsStore: ObservableObject {
     @Published var keepWordOverlayAfterTap: Bool {
         didSet { defaults.set(keepWordOverlayAfterTap, forKey: AppSettingKey.keepWordOverlayAfterTap) }
     }
+    @Published var localQueriesOnly: Bool {
+        didSet { defaults.set(localQueriesOnly, forKey: AppSettingKey.localQueriesOnly) }
+    }
     @Published var dictionarySources: [DictionarySource] {
         didSet {
             saveDictionarySources()
@@ -378,6 +381,15 @@ final class SettingsStore: ObservableObject {
         didSet {
             saveSentenceTranslationSources()
         }
+    }
+    @Published var requestsSentenceTranslationsInParallel: Bool {
+        didSet {
+            defaults.set(requestsSentenceTranslationsInParallel, forKey: AppSettingKey.requestsSentenceTranslationsInParallel)
+        }
+    }
+    var initialSentenceTranslationSources: [SentenceTranslationSource] {
+        let enabled = availableSentenceSources.filter(\.isEnabled)
+        return requestsSentenceTranslationsInParallel ? enabled : Array(enabled.prefix(1))
     }
     @Published var llmProviderConfigurations: [LLMProviderConfiguration] {
         didSet {
@@ -498,6 +510,7 @@ final class SettingsStore: ObservableObject {
 
     init(defaults: UserDefaults = .standard, loginItemStatus: Bool? = nil) {
         self.defaults = defaults
+        localQueriesOnly = defaults.bool(forKey: AppSettingKey.localQueriesOnly)
 
         // Migration: check if old playPronunciation exists but new keys don't
         let hasOldKey = defaults.object(forKey: AppSettingKey.playPronunciation) != nil
@@ -549,6 +562,7 @@ final class SettingsStore: ObservableObject {
 
         // Load sentence translation sources
         sentenceTranslationSources = Self.loadOrMigrateSentenceTranslationSources(defaults: defaults)
+        requestsSentenceTranslationsInParallel = defaults.bool(forKey: AppSettingKey.requestsSentenceTranslationsInParallel)
         llmProviderConfigurations = Self.loadOrMigrateLLMProviderConfigurations(defaults: defaults)
         imageTranslationSource = Self.loadImageTranslationSource(defaults: defaults)
         imageTranslationProviderConfigurations = Self.loadOrMigrateImageTranslationProviderConfigurations(defaults: defaults)
@@ -871,15 +885,18 @@ final class SettingsStore: ObservableObject {
     }
 
     private static func loadOrMigrateSentenceTranslationSources(defaults: UserDefaults) -> [SentenceTranslationSource] {
-        // Try to load existing sources
-        if let data = defaults.data(forKey: sentenceTranslationSourcesKey),
-           let sources = try? JSONDecoder().decode([SentenceTranslationSource].self, from: data) {
-            let migrated = migrateSentenceTranslationSources(sources)
-            persistSentenceTranslationSources(migrated, defaults: defaults)
-            return migrated
+        let saved = defaults.data(forKey: sentenceTranslationSourcesKey).flatMap {
+            try? JSONDecoder().decode([SentenceTranslationSource].self, from: $0)
         }
 
-        let sources = defaultSentenceTranslationSources()
+        // Remember the original setup once, before migration adds defaults or the user enables more services.
+        let parallelKey = AppSettingKey.requestsSentenceTranslationsInParallel
+        if defaults.object(forKey: parallelKey) == nil {
+            let previouslyEnabled = Set((saved ?? []).filter(\.isEnabled).map(\.type))
+            defaults.set(previouslyEnabled.count > 1, forKey: parallelKey)
+        }
+
+        let sources = saved.map(migrateSentenceTranslationSources) ?? defaultSentenceTranslationSources()
         persistSentenceTranslationSources(sources, defaults: defaults)
         return sources
     }

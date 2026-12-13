@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SnapTra Translator - Instant Translation at Your Cursor</title>
-    <meta name="description" content="A lightweight macOS app that instantly translates words under your cursor. Press a key, hover over any text, and get translations with phonetics and definitions.">
+    <meta name="description" content="Look up words and translate a selected area in PDFs, images and apps on Mac. Tap left Control for one word, hold to scan or double-tap to select a passage.">
     <link rel="icon" type="image/png" href="app-icon.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -162,7 +162,7 @@
             flex-direction: column;
             justify-content: center;
             align-items: center;
-            padding: 8rem 2rem 4rem;
+            padding: 6.5rem 2rem 4rem;
             text-align: center;
             position: relative;
         }
@@ -190,9 +190,9 @@
         }
 
         .hero-icon {
-            width: 120px;
-            height: 120px;
-            border-radius: 28px;
+            width: 96px;
+            height: 96px;
+            border-radius: 22px;
             margin-bottom: 2rem;
             box-shadow: 0 20px 60px rgba(0, 122, 255, 0.3);
             animation: fadeInUp 0.6s ease 0.1s both, float 6s ease-in-out infinite;
@@ -212,7 +212,7 @@
         }
 
         .hero h1 .gradient-text {
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 50%, #f093fb 100%);
+            background: linear-gradient(135deg, #89a7ff 0%, #be9bee 50%, #f093fb 100%);
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
             background-clip: text;
@@ -222,7 +222,7 @@
             font-size: 1.25rem;
             color: var(--text-secondary);
             max-width: 600px;
-            margin-bottom: 2.5rem;
+            margin-bottom: 1.75rem;
             animation: fadeInUp 0.6s ease 0.3s both;
         }
 
@@ -235,6 +235,20 @@
             animation: fadeInUp 0.6s ease 0.4s both;
         }
 
+        .channel {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 0.6rem;
+            width: min(100%, 270px);
+            font-size: 0.9rem;
+            color: var(--text-secondary);
+            line-height: 1.5;
+        }
+
+        .channel .btn { justify-content: center; width: 100%; }
+        .channel-note { color: var(--text-secondary); margin: -2rem auto 1rem; max-width: 600px; }
+        .channel-note a { color: var(--text-primary); white-space: nowrap; }
         .btn {
             display: inline-flex;
             align-items: center;
@@ -620,11 +634,23 @@
                 padding: 6rem 1.5rem 3rem;
             }
 
+            .hero-badge { margin-bottom: 1.25rem; }
+
             .hero-icon {
-                width: 80px;
-                height: 80px;
-                border-radius: 20px;
+                width: 64px;
+                height: 64px;
+                margin-bottom: 1.25rem;
+                border-radius: 16px;
             }
+
+            .hero h1 {
+                font-size: clamp(1.9rem, 9vw, 2.5rem);
+                margin-bottom: 1rem;
+            }
+
+            .hero-subtitle { font-size: 1.05rem; }
+            .channel-note { font-size: 0.9rem; }
+            .channel .btn { min-height: 44px; padding: 0.75rem 1rem; }
 
             .hero-buttons {
                 flex-direction: column;
@@ -650,6 +676,14 @@
             }
         }
 
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after {
+                animation: none !important;
+                transition: none !important;
+                scroll-behavior: auto !important;
+            }
+        }
+
         /* Scroll reveal animation */
         .reveal {
             opacity: 0;
@@ -663,13 +697,13 @@
         }
     </style>
 </head>
-<body>
+<body id="top">
     <div class="bg-gradient"></div>
 
     <!-- Navigation -->
     <nav id="navbar">
         <div class="nav-content">
-            <a href="#" class="logo">
+            <a href="#top" class="logo">
                 <img src="app-icon.png" alt="SnapTra Translator">
                 <span>SnapTra Translator</span>
             </a>
@@ -677,7 +711,7 @@
                 <a href="#features">Features</a>
                 <a href="#screenshots">Screenshots</a>
                 <a href="#languages">Languages</a>
-                <a href="https://apps.apple.com/app/snaptra-translator/id6757981764" target="_blank" class="download-btn">Download</a>
+                <a href="#download" class="download-btn">Download</a>
             </div>
         </div>
     </nav>
@@ -685,33 +719,32 @@
     <!-- Hero Section -->
     <section class="hero">
         <div class="hero-badge">
-            <span>New</span> for macOS 15
+            <span>Mac</span> macOS 14 or later
         </div>
         <img src="app-icon.png" alt="SnapTra Translator" class="hero-icon">
         <h1>
-            Instant Translation<br>
-            <span class="gradient-text">at Your Cursor</span>
+            Point to a word.<br>
+            <span class="gradient-text">Keep reading.</span>
         </h1>
         <p class="hero-subtitle">
-            Press a key, hover over any word, and get instant translations with phonetics,
-            definitions, and pronunciation in a beautiful floating bubble.
+            Tap left Control for a definition. Hold and move to scan.
+            Double-tap to draw a box around a sentence.
         </p>
         <div class="hero-buttons">
-            <a href="https://apps.apple.com/app/snaptra-translator/id6757981764" target="_blank" class="btn btn-primary">
-                <svg viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M13 3.5c.73-.83 1.94-1.46 2.94-1.5.13 1.17-.34 2.35-1.04 3.19-.69.85-1.83 1.51-2.95 1.42-.15-1.15.41-2.35 1.05-3.11z"/>
-                </svg>
-                Download for Mac
-            </a>
-            <a href="#demo" class="btn btn-secondary">
-                <svg viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M8 5v14l11-7z"/>
-                </svg>
-                Watch Demo
-            </a>
+            <div class="channel">
+                <a href="https://apps.apple.com/app/snaptra-translator/id6757981764" class="btn btn-primary">Mac App Store</a>
+                <span>Look up words on screen and translate a region, even in a scanned PDF.</span>
+            </div>
+            <div class="channel">
+                <a href="https://github.com/yelog/SnapTraTranslator/releases/latest" class="btn btn-secondary">Download from GitHub</a>
+                <span>Also reads selections in compatible apps with Accessibility access.</span>
+            </div>
         </div>
+        <p class="channel-note">OCR runs on your Mac. Online services receive text or images.
+            <a href="privacy.html">How your data is used</a> · <a href="#demo">Watch demo</a>
+        </p>
         <div class="video-container" id="demo">
-            <video autoplay loop muted playsinline>
+            <video autoplay loop muted playsinline controls aria-label="Screen lookup demonstration from an earlier release">
                 <source src="2026-01-19 10-30-39.mp4" type="video/mp4">
             </video>
         </div>
@@ -721,9 +754,9 @@
     <section class="features" id="features">
         <div class="section-header reveal">
             <span class="section-label">Features</span>
-            <h2 class="section-title">Everything You Need</h2>
+            <h2 class="section-title">One key for words and passages</h2>
             <p class="section-subtitle">
-                Powerful translation features designed to help you understand any text instantly
+                Change the shortcut, lookup mode and translation services in settings.
             </p>
         </div>
         <div class="features-grid">
@@ -735,8 +768,7 @@
                 </div>
                 <h3 class="feature-title">OCR Technology</h3>
                 <p class="feature-desc">
-                    Recognizes text from any application, image, or video on your screen.
-                    Just hover your cursor over the word you want to translate.
+                    Point to text in an image, a document or a paused video. Screen Recording permission lets SnapTra recognize what you point to.
                 </p>
             </div>
             <div class="feature-card">
@@ -747,8 +779,8 @@
                 </div>
                 <h3 class="feature-title">Instant Translation</h3>
                 <p class="feature-desc">
-                    Get translations instantly in a beautiful floating bubble.
-                    Uses Apple's native Translation framework for accurate results.
+                    Sentence translation defaults to Apple on macOS 15 or later with the required languages installed.
+                    On macOS 14 it defaults to Youdao online.
                 </p>
             </div>
             <div class="feature-card">
@@ -771,8 +803,7 @@
                 </div>
                 <h3 class="feature-title">Pronunciation</h3>
                 <p class="feature-desc">
-                    Hear the correct pronunciation with text-to-speech.
-                    See phonetic notation to learn how words are spoken.
+                    Read phonetic notation or listen to the word. Choose the system voice for local playback or send text to an online speech provider.
                 </p>
             </div>
             <div class="feature-card">
@@ -795,8 +826,8 @@
                 </div>
                 <h3 class="feature-title">Privacy Focused</h3>
                 <p class="feature-desc">
-                    All translations happen locally on your device.
-                    No data is sent to third-party servers.
+                    Choose local dictionaries and system translation or configure online services.
+                    Learning records words on this Mac by default. You can turn it off or clear your history.
                 </p>
             </div>
             <div class="feature-card">
@@ -805,10 +836,9 @@
                         <path d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z"/>
                     </svg>
                 </div>
-                <h3 class="feature-title">Sentence Translation</h3>
+                <h3 class="feature-title">Selected Text in Other Apps</h3>
                 <p class="feature-desc">
-                    Select text in any app, press the hotkey with cursor inside selection to translate entire sentences.
-                    Works seamlessly with your existing workflow.
+                    The direct download can read a selection with Accessibility permission. Enable the optional clipboard fallback for apps that need it.
                 </p>
             </div>
             <div class="feature-card">
@@ -819,8 +849,7 @@
                 </div>
                 <h3 class="feature-title">Paragraph Translation</h3>
                 <p class="feature-desc">
-                    Double-tap the hotkey to OCR and translate an entire paragraph under the cursor.
-                    Perfect for reading articles and documentation.
+                    Both versions let you double-tap to select a region. You can switch to automatic paragraph detection in settings.
                 </p>
             </div>
         </div>
@@ -833,7 +862,7 @@
                 <span class="section-label">Screenshots</span>
                 <h2 class="section-title">See It in Action</h2>
                 <p class="section-subtitle">
-                    Beautiful, intuitive interface designed for macOS
+                    Examples from an earlier release. Controls may vary by version.
                 </p>
             </div>
             <div class="screenshots-scroll">
@@ -882,8 +911,8 @@
         <div class="cta-card reveal">
             <h2 class="cta-title">Ready to Translate?</h2>
             <p class="cta-subtitle">
-                Download SnapTra Translator and start translating instantly.
-                Requires macOS 14 or later.
+                Both versions support screen OCR on macOS 14 or later.<br>
+                Choose GitHub if you also need direct access to selected text.
             </p>
             <div class="cta-buttons">
                 <a href="https://apps.apple.com/app/snaptra-translator/id6757981764" target="_blank">
@@ -891,6 +920,7 @@
                          alt="Download on the Mac App Store"
                          class="app-store-badge">
                 </a>
+                <a href="https://github.com/yelog/SnapTraTranslator/releases/latest" class="btn btn-secondary">Download from GitHub</a>
             </div>
         </div>
     </section>
@@ -900,6 +930,7 @@
         <div class="footer-content">
             <div class="footer-links">
                 <a href="privacy.html">Privacy Policy</a>
+                <a href="privacy-zh.html" lang="zh-Hans">隐私政策</a>
                 <a href="https://github.com/yelog/SnapTraTranslator" target="_blank">GitHub</a>
                 <a href="https://github.com/yelog/SnapTraTranslator/issues" target="_blank">Report Issue</a>
                 <a href="https://github.com/yelog/SnapTraTranslator/discussions" target="_blank">Discussions</a>
@@ -950,6 +981,9 @@
             observer.observe(tag);
         });
 
+        const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+        if (reduceMotion.matches) document.querySelector('#demo video').pause();
+
         // Smooth scroll for anchor links
         document.querySelectorAll('a[href^="#"]').forEach(anchor => {
             anchor.addEventListener('click', function (e) {
@@ -957,7 +991,7 @@
                 const target = document.querySelector(this.getAttribute('href'));
                 if (target) {
                     target.scrollIntoView({
-                        behavior: 'smooth',
+                        behavior: reduceMotion.matches ? 'auto' : 'smooth',
                         block: 'start'
                     });
                 }

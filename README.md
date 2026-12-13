@@ -2,93 +2,70 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
 
-A lightweight macOS menu bar app that instantly translates words under your cursor via screen capture and OCR. Press a hotkey, hover over any text, and get a beautiful floating bubble with translation, phonetics, dictionary definitions, and optional pronunciation.
+Point at a word, tap a key, and read its meaning next to the original. Hold the same key to look up several words, or double-tap to draw a box around a sentence. SnapTra runs in the macOS menu bar and works with text in images and scanned PDFs.
 
-## Preview
+> **Development version.** This guide describes the code in this repository. The first-use guide, per-upload image confirmation, on-device query switch, sentence context, source comparison and favorites may be missing from released builds. Check the release notes for the version you install before using sensitive material.
+
+## Choose a download
+
+| Edition | What you can do | Permission for that task |
+| --- | --- | --- |
+| [Mac App Store](https://apps.apple.com/app/snaptra-translator/id6757981764) | Look up words on screen and translate a region | Screen Recording for screen capture |
+| [GitHub direct download](https://github.com/yelog/SnapTraTranslator/releases) | All screen features, plus reading selected text in compatible apps | Accessibility for direct access to selections. Screen Recording for OCR |
+
+SnapTra requires macOS 14 or later. Apple Translation requires macOS 15 or later and installed language packs. **On a fresh install, sentence translation uses Apple on macOS 15 or later and sends text to Youdao on macOS 14.** Check your configured services after an upgrade.
+
+## Try it while reading
+
+1. Choose **Screen Lookup** in General and allow Screen Recording. Pick your languages. For a same-language lookup, you can use dictionary definitions alone.
+2. Point at **charge** in *Please charge the battery.* Tap **Left Control ⌃** once. The card stays open when you release the key. You can turn off automatic word pronunciation before trying it.
+3. Hold **Left Control** and move the pointer to look up nearby words. Release to dismiss. Double-tap to draw a box around a line. Automatic paragraph detection is an alternative in General.
+4. On a retained word card, choose **View Sentence** for context. Use **Review Original** to check the text and correct OCR errors. If a lookup misses, select the region again or use **Type to Translate…** in the menu bar. Typed input needs no screen capture.
+
+The menu shows your current shortcut and enabled gestures. In General, choose Shift, Control, Option, Command or Fn. In the direct edition, select text in another app, point to the selection and press the shortcut. Optional clipboard fallback uses ⌘C if Accessibility cannot read it. **In place (document unchanged)** overlays the translation on screen. In the direct edition, **Replace Selection with Translation (Beta)** tries to paste into an editable selection in the original app. Check the result there before retrying.
+
+## What stays on your Mac and what can leave it
+
+| Action | Data handled by SnapTra |
+| --- | --- |
+| Screen lookup and OCR | SnapTra recognizes text on this Mac. Word lookup captures the area near the pointer. Manual selection captures the rectangle you draw. Automatic paragraph detection can capture the full display under the pointer locally to locate the line or paragraph. |
+| Dictionaries, translation and speech | The system dictionary, offline dictionaries and system voice work locally. Enabled online services receive the word, passage or text to speak. A custom model receives text at its configured endpoint. Comparing sources may send text to additional services. Opening sentence context shows the excerpt and destination before sending extra context online. |
+| Image translation | Off by default. When configured, each upload requires confirmation. Check the preview and destination before sending the selected or cropped region to the configured Baidu image translation endpoint. Cancel or reselect to change the area. |
+| On-device queries only | In **Settings → Service**, switch this on to pause online dictionaries, translation services, custom models and image uploads. Speech uses the system voice. Translation may be unavailable without local support. Update checks and downloads can still use the network. |
+| Service speed tests | Opening settings does not start a network speed test. When you run a test, SnapTra uses the fixed sample `hello`. Tests can contact multiple providers. |
+| Lookup history and favorites | History is on by default. SnapTra stores words, counts, dates and available definitions locally. In **Service → Learning**, turn recording off, clear history or export it as TXT, Anki TSV or CSV. Favorites are saved separately by choice. Include an excerpt only if you want to save it. Use **Review 3 Words** to revisit favorites. |
+
+The language picker includes Simplified and Traditional Chinese, English, Japanese, Korean, French, German, Spanish, Italian, Portuguese, Russian, Arabic, Thai and Vietnamese. Coverage depends on the service and language pair.
+
+## Troubleshooting
+
+- If screen lookup fails, check **System Settings → Privacy & Security → Screen Recording**. Return to SnapTra to recheck. For selected text, check the edition, Accessibility permission and support in the source app.
+- For missing Apple translations, download the languages in **System Settings → General → Language & Region → Translation Languages**.
+- If nothing happens, check the shortcut in the menu bar or choose another key. **General → Advanced → Debug OCR Region** shows the capture area.
+
+<details>
+<summary>Screenshots from an earlier version</summary>
 
 <p>
   <img src="docs/Xnip2026-01-19_10-55-57.png" alt="Settings" width="64%" />
 </p>
-
-## Screenshots
-
 <p>
-  <img src="docs/Xnip2026-01-19_00-02-09.png" alt="Translation Bubble" width="49%" />
-  <img src="docs/Xnip2026-01-19_00-06-14.png" alt="Dictionary Definitions" width="49%" />
+  <img src="docs/Xnip2026-01-19_00-02-09.png" alt="Translation bubble" width="49%" />
+  <img src="docs/Xnip2026-01-19_00-06-14.png" alt="Dictionary definitions" width="49%" />
 </p>
+</details>
 
-## Features
+## Build and test
 
-### Core Translation
-- **Instant OCR translation** - Captures screen region around cursor and detects the word closest to your pointer
-- **Floating bubble overlay** - Modern translucent bubble appears near cursor with translation results
-- **Dictionary definitions** - Shows detailed word definitions grouped by part of speech (noun, verb, adjective, etc.)
-- **Phonetic notation** - Displays phonetic transcription for recognized words
-- **Text-to-speech** - Optional pronunciation playback after translation
-
-### Translation Modes
-- **Continuous translation** - Keep translating as you move the mouse while holding the hotkey
-- **Single lookup mode** - One translation per hotkey press with interactive bubble (copy, close buttons)
-- **Tap-to-keep bubble** - Optionally release the hotkey after a word or selected-text lookup and move the mouse to dismiss
-
-### Supported Languages
-Chinese (Simplified), Chinese (Traditional), English, Japanese, Korean, French, German, Spanish, Italian, Portuguese, Russian, Arabic, Thai, Vietnamese
-
-### Customization
-- **Single-key hotkey** - Configure trigger key from modifier keys (Shift, Control, Option, Command, Fn)
-- **Source/target language selection** - Choose your translation language pair
-- **Launch at login** - Auto-start when you log in
-- **Debug OCR region** - Visualize capture area and detected word bounding boxes for troubleshooting
-
-### Additional Features
-- **Copy to clipboard** - Quick copy word or translation
-- **Learning export** - Save looked-up words as TXT, Anki TSV, or CSV
-- **Language pack detection** - Automatically checks and prompts for missing language packs
-- **Menu bar app** - Runs quietly in the menu bar without cluttering your dock
-
-## Download
-
-Available on the [Mac App Store](https://apps.apple.com/cn/app/snaptra-translator/id6757981764)
-
-## Requirements
-
-- macOS 14+ (translation features require macOS 15 for system Translation APIs)
-- Screen Recording permission (required for OCR capture)
-
-## Build & Run
-
-Open in Xcode:
 ```bash
 open "SnapTra Translator.xcodeproj"
-```
-
-Build from command line:
-```bash
-# Debug build
 xcodebuild -project "SnapTra Translator.xcodeproj" -scheme "SnapTra Translator" -configuration Debug build
-
-# Release build
 xcodebuild -project "SnapTra Translator.xcodeproj" -scheme "SnapTra Translator" -configuration Release build
-
-# Clean
+xcodebuild -project "SnapTra Translator.xcodeproj" -scheme "SnapTra Translator" test
 xcodebuild -project "SnapTra Translator.xcodeproj" -scheme "SnapTra Translator" clean
 ```
 
-Debug builds run unsandboxed for local accessibility testing, while Release App Store builds run sandboxed. macOS stores their preferences in separate locations, so use the same build configuration while developing to keep the same settings store.
-
-## Usage
-
-1. **Grant permissions** - Launch the app and grant Screen Recording permission when prompted
-2. **Configure settings** - Set your preferred hotkey and language pair in the settings window
-3. **Translate** - Hold the hotkey and hover over any text; a bubble appears with translation, phonetics, and definitions
-4. **Dismiss** - Release the hotkey to dismiss, or enable tap-to-keep and move the mouse to close the bubble
-
-## Troubleshooting
-
-- **No bubble appears** - Check Screen Recording permission in System Settings > Privacy & Security > Screen Recording
-- **Missing translations on macOS 15** - Install language packs in System Settings > General > Language & Region > Translation Languages
-- **Hotkey not working** - Ensure no other app is using the same key; try a different modifier key
-- **Bubble clipped at screen edge** - Enable "Debug OCR Region" to see the capture area and adjust cursor position
+Use the `SnapTra Translator Direct` scheme to test selected text. Debug and direct builds run outside the sandbox. The App Store Release build is sandboxed and can use a different preferences location.
 
 ## License
 

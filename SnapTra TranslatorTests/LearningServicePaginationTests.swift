@@ -373,3 +373,167 @@ final class LearningServicePaginationTests: XCTestCase {
         try context.save()
     }
 }
+
+extension LearningServicePaginationTests {
+    func testManualFavoritesAreIndependentOfAutomaticHistoryAndCleanup() async throws {
+        let context = try makeModelContext()
+        try insertWords(count: 3, into: context)
+        let service = LearningService(modelContext: context, isRecordingEnabled: { false })
+        let store = service.favorites
+
+        await service.recordLookup(word: "Gift", definitionText: "present", sourceLanguageIdentifier: "en")
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<WordRecord>()), 3)
+        XCTAssertTrue(store.save(word: "Gift", language: "en", definition: "present"))
+        XCTAssertTrue(store.save(word: "Gift", language: "de", definition: "poison"))
+        XCTAssertTrue(store.save(word: " gift ", language: "en", definition: "a present"))
+        XCTAssertEqual(store.records.count, 2)
+        XCTAssertNil(store.records["en:gift"]?.example)
+        XCTAssertEqual(store.records["en:gift"]?.definitionText, "a present")
+        XCTAssertEqual(store.records["de:gift"]?.definitionText, "poison")
+
+        _ = await service.cleanupOldRecords(maxRecords: 1, cleanupDays: 90)
+        let cleared = await service.clearAllData()
+        XCTAssertTrue(cleared)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<WordRecord>()), 0)
+        XCTAssertEqual(store.records.count, 2)
+        XCTAssertTrue(store.remove(key: "de:gift"))
+        XCTAssertEqual(Set(store.records.keys), ["en:gift"])
+        XCTAssertTrue(store.clear())
+        XCTAssertTrue(store.records.isEmpty)
+    }
+
+    func testFavoriteStoreReopensSeparatelyAndPreservesOnlyExplicitlySavedExcerpts() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("Favorites.store")
+        do {
+            let store = WordFavoriteStore(inMemory: false, storeURL: url)
+            XCTAssertNil(store.errorMessage)
+            XCTAssertTrue(store.save(word: "Gift", language: "en", definition: "present"))
+            XCTAssertTrue(store.save(word: "Gift", language: "de", definition: "poison", example: "Das Gift."))
+            XCTAssertTrue(store.review(key: "de:gift", remembered: true))
+        }
+        do {
+            let store = WordFavoriteStore(inMemory: false, storeURL: url)
+            XCTAssertNil(store.errorMessage)
+            XCTAssertEqual(store.records.count, 2)
+            XCTAssertNil(store.records["en:gift"]?.example)
+            let german = try XCTUnwrap(store.records["de:gift"])
+            XCTAssertEqual(german.example, "Das Gift.")
+            XCTAssertEqual(german.reviewStage, 1)
+            XCTAssertGreaterThan(try XCTUnwrap(german.nextReviewDate), Date())
+            XCTAssertTrue(store.removeExample(key: german.key))
+        }
+        let reopened = WordFavoriteStore(inMemory: false, storeURL: url)
+        XCTAssertEqual(reopened.records.count, 2)
+        XCTAssertNil(reopened.records["de:gift"]?.example)
+    }
+
+    func testFavoritesSearchAndExportUseAllMatchingWordsAndRespectExcerptRemoval() throws {
+        let service = LearningService(modelContext: try makeModelContext())
+        let store = service.favorites
+        for index in 0..<105 {
+            XCTAssertTrue(store.save(word: "term-\(index)", language: "en", definition: "meaning"))
+        }
+        XCTAssertTrue(store.save(word: "term-1", language: "de", definition: "Begriff", example: "a, b"))
+        let matches = store.matching(searchText: " TERM- ", language: "en")
+        let rows = matches.map { LearningExportRow(record: $0) }
+        XCTAssertEqual(rows.count, 105)
+        XCTAssertFalse(LearningExportService.export(rows: rows, format: .csv).contains("a, b"))
+        let german = try XCTUnwrap(store.matching(searchText: "term", language: "de").first)
+        let exported = LearningExportService.export(rows: [LearningExportRow(record: german)], format: .ankiTSV)
+        XCTAssertTrue(exported.contains("Begriff<br>a, b"))
+        XCTAssertTrue(store.removeExample(key: german.key))
+        XCTAssertEqual(LearningExportRow(record: german).definitionText, "Begriff")
+    }
+
+    func testReviewIsOptInForRepeatedLookupsSkipsDuplicatesAndLimitsToThree() async throws {
+        let context = try makeModelContext()
+        let service = LearningService(modelContext: context)
+        let store = service.favorites
+        XCTAssertTrue(store.save(word: "Gift", language: "en", definition: "present"))
+        XCTAssertTrue(store.save(word: "Gift", language: "de", definition: "poison"))
+        XCTAssertTrue(store.review(key: "de:gift", remembered: true))
+        for (index, word) in ["gift", "mastered", "empty", "first", "second", "third", "once"].enumerated() {
+            let record = WordRecord(word: word, definitionText: word == "empty" ? nil : word, sourceLanguageIdentifier: "de")
+            record.lookupCount = 7 - index
+            if word == "mastered" { record.markAsMastered() }
+            context.insert(record)
+        }
+        try context.save()
+        XCTAssertEqual(try service.reviewCards(includeRepeated: false).map(\.id), ["en:gift"])
+        let cards = try service.reviewCards(includeRepeated: true)
+        XCTAssertEqual(cards.map(\.id), ["en:gift", "de:first", "de:second"])
+        guard cards.count == 3 else { return }
+        let saved = await service.answer(cards[0], remembered: true)
+        XCTAssertTrue(saved)
+        XCTAssertTrue(try service.reviewCards(includeRepeated: false).isEmpty)
+        let missed = await service.answer(cards[1], remembered: false)
+        XCTAssertTrue(missed)
+        XCTAssertEqual(try service.reviewCards(includeRepeated: true).map(\.id), ["de:second", "de:third"])
+    }
+
+    func testFavoriteReviewsFollowIntervalsAndNeverExceedThreeWords() throws {
+        let service = LearningService(modelContext: try makeModelContext())
+        let store = service.favorites
+        for word in ["one", "two", "three", "four"] {
+            XCTAssertTrue(store.save(word: word, language: "en", definition: word))
+        }
+        let cards = try service.reviewCards(includeRepeated: true)
+        XCTAssertEqual(cards.count, 3)
+        let card = try XCTUnwrap(cards.first)
+        let favorite = try XCTUnwrap(store.records[card.id])
+        for (index, days) in EbbinghausInterval.stages.enumerated() {
+            XCTAssertTrue(store.review(key: card.id, remembered: true))
+            XCTAssertEqual(favorite.reviewStage, index + 1)
+            let due = try XCTUnwrap(favorite.nextReviewDate)
+            let expected = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: days, to: Date()))
+            XCTAssertEqual(due.timeIntervalSince(expected), 0, accuracy: 5)
+        }
+        XCTAssertTrue(store.review(key: card.id, remembered: true))
+        XCTAssertNil(favorite.nextReviewDate)
+        for other in store.records.values where other.key != card.id {
+            XCTAssertTrue(store.review(key: other.key, remembered: true))
+        }
+        XCTAssertTrue(try service.reviewCards(includeRepeated: false).isEmpty)
+    }
+
+    func testQuickReviewFindsEligibleHistoryBeyondFirstPage() throws {
+        let context = try makeModelContext()
+        let service = LearningService(modelContext: context)
+        for index in 0..<100 {
+            let record = WordRecord(word: "reviewed-\(index)", definitionText: "reviewed")
+            record.lookupCount = 3
+            record.advanceReviewStage()
+            context.insert(record)
+        }
+        let repeated = WordRecord(word: "repeated", definitionText: "meaning")
+        repeated.lookupCount = 2
+        context.insert(repeated)
+        try context.save()
+        XCTAssertEqual(try service.reviewCards(includeRepeated: true).map(\.word), ["repeated"])
+    }
+
+    func testAnsweringStaleCardsDoesNotRestoreDeletedHistoryOrFavorites() async throws {
+        let context = try makeModelContext()
+        let service = LearningService(modelContext: context)
+        XCTAssertTrue(service.favorites.save(word: "saved", language: "en", definition: "meaning"))
+        let repeated = WordRecord(word: "repeated", definitionText: "meaning")
+        repeated.lookupCount = 2
+        context.insert(repeated)
+        try context.save()
+
+        let cards = try service.reviewCards(includeRepeated: true)
+        XCTAssertEqual(cards.count, 2)
+        XCTAssertTrue(service.favorites.clear())
+        let cleared = await service.clearAllData()
+        XCTAssertTrue(cleared)
+        for card in cards {
+            let answered = await service.answer(card, remembered: true)
+            XCTAssertTrue(answered)
+        }
+        XCTAssertTrue(service.favorites.records.isEmpty)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<WordRecord>()), 0)
+    }
+}

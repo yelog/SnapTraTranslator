@@ -17,6 +17,8 @@ struct TTSServiceRow: View {
     var body: some View {
         HStack(spacing: 12) {
             selectionButton(isSelected: isSelected, action: onSelect)
+                .accessibilityLabel(Text(provider.displayName))
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             providerIcon
                 .frame(width: 24, height: 24)
@@ -89,7 +91,7 @@ struct TTSServiceRow: View {
     }
 
     private var subtitleText: String {
-        provider.description
+        provider == .apple ? L("On this Mac") : L("Sends text to %@", provider.displayName)
     }
     
     @ViewBuilder
@@ -293,8 +295,6 @@ struct DictionarySettingsView: View {
     @State private var sentenceSources: [SentenceTranslationSource] = []
     @StateObject private var ttsTester = TTSLatencyTester()
     @StateObject private var sentenceLatencyTester = SentenceLatencyTester()
-    @State private var hasTestedTTS = false
-    @State private var hasTestedSentence = false
     @State private var selectedTab: DictionaryTab = .dictionary
     var hidesScrollIndicator: Bool = false
 
@@ -340,19 +340,6 @@ struct DictionarySettingsView: View {
         .onAppear {
             loadSources()
             loadSentenceSources()
-            if !hasTestedTTS {
-                hasTestedTTS = true
-                Task { await ttsTester.testAllProviders() }
-            }
-            if !hasTestedSentence {
-                hasTestedSentence = true
-                Task {
-                    await sentenceLatencyTester.testAll(
-                        sources: sentenceSources,
-                        configurations: model.settings.llmProviderConfigurations
-                    )
-                }
-            }
         }
     }
 
@@ -368,6 +355,15 @@ struct DictionarySettingsView: View {
                 .padding(.vertical, 4)
             sidebarButton(for: .learning)
             Spacer()
+            Divider()
+            Toggle(L("On-device queries only"), isOn: $model.settings.localQueriesOnly)
+                .toggleStyle(.checkbox)
+                .font(.callout.weight(.medium))
+                .padding(.top, 6)
+            Text(L("Pause online dictionaries, translation, custom models and image uploads. Use the system voice. Updates and downloads are unaffected."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(12)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
@@ -457,6 +453,7 @@ struct DictionarySettingsView: View {
                 IntegratedDictionaryRow(
                     source: source,
                     downloadState: downloadState(for: source.wrappedValue.type),
+                    localQueriesOnly: model.settings.localQueriesOnly,
                     sourceLanguage: model.settings.sourceLanguage,
                     targetLanguage: model.settings.targetLanguage,
                     onToggle: { updateSources() },
@@ -492,20 +489,21 @@ struct DictionarySettingsView: View {
                 ForEach(TTSProvider.allCases) { provider in
                     TTSServiceRow(
                         provider: provider,
-                        isSelected: model.settings.wordTTSProvider == provider,
+                        isSelected: model.settings.speechProvider(for: .word) == provider,
                         latency: ttsTester.latencies[provider] ?? .pending,
                         onSelect: { model.settings.wordTTSProvider = provider }
                     )
+                    .disabled(model.settings.localQueriesOnly && provider != .apple)
                 }
             }
             .padding(.horizontal)
 
-            englishAccentSection(for: model.settings.wordTTSProvider)
+            englishAccentSection(for: model.settings.speechProvider(for: .word))
 
             HStack {
                 Spacer()
                 Button {
-                    Task { await ttsTester.testAllProviders() }
+                    Task { if !model.settings.localQueriesOnly { await ttsTester.testAllProviders() } }
                 } label: {
                     HStack(spacing: 6) {
                         if ttsTester.isTesting {
@@ -516,7 +514,7 @@ struct DictionarySettingsView: View {
                             Image(systemName: "arrow.clockwise")
                                 .font(.system(size: 11, weight: .medium))
                         }
-                        Text(L("Refresh Latency"))
+                        Text(L("Test with sample text"))
                             .font(.system(size: 12, weight: .medium))
                     }
                 }
@@ -528,7 +526,7 @@ struct DictionarySettingsView: View {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(.quaternary)
                 )
-                .disabled(ttsTester.isTesting)
+                .disabled(ttsTester.isTesting || model.settings.localQueriesOnly)
             }
             .padding(.horizontal)
             .padding(.bottom)
@@ -552,20 +550,21 @@ struct DictionarySettingsView: View {
                 ForEach(TTSProvider.allCases) { provider in
                     TTSServiceRow(
                         provider: provider,
-                        isSelected: model.settings.sentenceTTSProvider == provider,
+                        isSelected: model.settings.speechProvider(for: .sentence) == provider,
                         latency: ttsTester.latencies[provider] ?? .pending,
                         onSelect: { model.settings.sentenceTTSProvider = provider }
                     )
+                    .disabled(model.settings.localQueriesOnly && provider != .apple)
                 }
             }
             .padding(.horizontal)
 
-            englishAccentSection(for: model.settings.sentenceTTSProvider)
+            englishAccentSection(for: model.settings.speechProvider(for: .sentence))
 
             HStack {
                 Spacer()
                 Button {
-                    Task { await ttsTester.testAllProviders() }
+                    Task { if !model.settings.localQueriesOnly { await ttsTester.testAllProviders() } }
                 } label: {
                     HStack(spacing: 6) {
                         if ttsTester.isTesting {
@@ -576,7 +575,7 @@ struct DictionarySettingsView: View {
                             Image(systemName: "arrow.clockwise")
                                 .font(.system(size: 11, weight: .medium))
                         }
-                        Text(L("Refresh Latency"))
+                        Text(L("Test with sample text"))
                             .font(.system(size: 12, weight: .medium))
                     }
                 }
@@ -588,7 +587,7 @@ struct DictionarySettingsView: View {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(.quaternary)
                 )
-                .disabled(ttsTester.isTesting)
+                .disabled(ttsTester.isTesting || model.settings.localQueriesOnly)
             }
             .padding(.horizontal)
             .padding(.bottom)
@@ -643,9 +642,7 @@ struct DictionarySettingsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(L("Sentence Translation"))
                     .font(.headline)
-                Text(L("Drag to reorder sources. Click the source name in the popup to expand or collapse the other translations. The popup remembers your choice."))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                SentenceRequestModeView(settings: model.settings)
             }
             .padding(.horizontal)
             .padding(.top)
@@ -668,6 +665,7 @@ struct DictionarySettingsView: View {
                 Spacer()
                 Button {
                     Task {
+                        guard !model.settings.localQueriesOnly else { return }
                         await sentenceLatencyTester.testAll(
                             sources: sentenceSources,
                             configurations: model.settings.llmProviderConfigurations
@@ -683,7 +681,7 @@ struct DictionarySettingsView: View {
                             Image(systemName: "arrow.clockwise")
                                 .font(.system(size: 11, weight: .medium))
                         }
-                        Text(L("Refresh Latency"))
+                        Text(L("Test with sample text"))
                             .font(.system(size: 12, weight: .medium))
                     }
                 }
@@ -695,7 +693,7 @@ struct DictionarySettingsView: View {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(.quaternary)
                 )
-                .disabled(sentenceLatencyTester.isTesting)
+                .disabled(sentenceLatencyTester.isTesting || model.settings.localQueriesOnly)
             }
             .padding(.horizontal)
             .padding(.bottom)
@@ -704,7 +702,7 @@ struct DictionarySettingsView: View {
 
     private var learningSection: some View {
         LearningSettingsView(
-            modelContext: model.modelContext,
+            learningService: model.learningService,
             hidesScrollIndicator: hidesScrollIndicator
         )
     }
@@ -1012,6 +1010,7 @@ extension NSView {
 struct IntegratedDictionaryRow: View {
     @Binding var source: DictionarySource
     var downloadState: DownloadState?
+    var localQueriesOnly = false
     var sourceLanguage: String
     var targetLanguage: String
     var onToggle: () -> Void
@@ -1048,7 +1047,9 @@ struct IntegratedDictionaryRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(source.displayName)
                         .font(.system(size: 13, weight: .medium))
-                    Text(source.type.subtitle)
+                    Text(source.type.isOnline
+                         ? (localQueriesOnly ? L("Paused for on-device queries") : L("Sends text to %@", source.displayName))
+                         : source.type.subtitle)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
 

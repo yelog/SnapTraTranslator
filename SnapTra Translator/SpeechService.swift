@@ -378,6 +378,7 @@ final class SpeechService: ObservableObject {
             }
         }
 
+        guard isCurrent(generation) else { return }
         do {
             logger.info("📡 Fetching audio from \(provider.displayName)...")
             let audioData = try await fetcher.fetchAudio(

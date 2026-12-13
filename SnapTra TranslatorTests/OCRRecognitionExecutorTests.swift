@@ -390,8 +390,17 @@ final class OCRRecognitionExecutorTests: XCTestCase {
 /// Explicit integration suite, run separately from deterministic recovery tests.
 @MainActor
 final class OCRVisionIntegrationTests: XCTestCase {
+    // The system may compile its Vision model on first use. Allow that one-time
+    // work here, then verify the normal interactive deadline on a warm request.
+    private func recognizeAfterModelSetup() async throws -> [VNRecognizedTextObservation] {
+        let image = try makeTextImage()
+        let setup = OCRRecognitionExecutor(accurateTimeout: 90)
+        _ = try await setup.recognize(in: image, language: "en", mode: .accurate)
+        return try await OCRRecognitionExecutor().recognize(in: image, language: "en")
+    }
+
     func testVisionRecognizesSyntheticEnglish() async throws {
-        let observations = try await OCRRecognitionExecutor().recognize(in: makeTextImage(), language: "en")
+        let observations = try await recognizeAfterModelSetup()
         assertRecognizedHello(observations)
     }
 
@@ -415,12 +424,19 @@ final class OCRVisionIntegrationTests: XCTestCase {
     }
 
     func testVisionRecognizedWordCarriesItsLineContext() async throws {
-        let words = try await OCRService().recognizeWords(in: makeTextImage(), language: "en")
+        let service = OCRService(recognitionExecutor: OCRRecognitionExecutor(accurateTimeout: 90))
+        let words = try await service.recognizeWords(in: makeTextImage(), language: "en")
         let hello = try XCTUnwrap(words.first { $0.text.lowercased() == "hello" })
-        let context = try XCTUnwrap(hello.contextText).lowercased()
+        let line = try XCTUnwrap(hello.contextText)
+        let context = line.lowercased()
 
         XCTAssertTrue(context.contains("hello"))
         XCTAssertTrue(context.contains("translation"))
+        let token = try XCTUnwrap(hello.contextRange)
+        let range = try XCTUnwrap(Range(token, in: line))
+        XCTAssertEqual(String(line[range]), hello.text)
+        XCTAssertTrue(try XCTUnwrap(hello.contextBounds).intersects(hello.boundingBox))
+        XCTAssertNotNil(WordReadingContext(word: hello.text, line: line, token: token))
     }
 
     private func makeTextImage() throws -> CGImage {

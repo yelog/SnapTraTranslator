@@ -20,6 +20,12 @@ final class SmokeTests: XCTestCase {
 }
 
 final class SentenceTranslationServiceStreamingTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        // Mocked local-model requests must never read a real Keychain entry.
+        LLMProviderCredentialStore.setTestAPIKeyOverride("", for: .ollama)
+    }
+
     override func tearDown() {
         LLMProviderCredentialStore.clearTestAPIKeyOverrides()
         MockLLMURLProtocol.requestHandler = nil

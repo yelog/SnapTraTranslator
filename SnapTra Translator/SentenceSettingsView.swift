@@ -8,11 +8,31 @@
 import AppKit
 import SwiftUI
 
+struct SentenceRequestModeView: View {
+    @ObservedObject var settings: SettingsStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker(L("Translation requests"), selection: $settings.requestsSentenceTranslationsInParallel) {
+                Text(L("Compare on demand")).tag(false)
+                Text(L("Request in parallel")).tag(true)
+            }
+            .pickerStyle(.segmented)
+            .fixedSize()
+            Text(settings.requestsSentenceTranslationsInParallel
+                 ? L("Request all enabled services at once. The first readable translation stays selected.")
+                 : L("Drag to reorder. Only the first enabled service receives the text until you choose another in Compare."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct SentenceSettingsView: View {
     @EnvironmentObject var model: AppModel
     @State private var sources: [SentenceTranslationSource] = []
     @StateObject private var latencyTester = SentenceLatencyTester()
-    @State private var hasTestedLatency = false
     var hidesScrollIndicator: Bool = false
 
     var body: some View {
@@ -21,9 +41,7 @@ struct SentenceSettingsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(L("Sentence Translation Services"))
                         .font(.headline)
-                    Text(L("Drag to reorder sources. Click the source name in the popup to expand or collapse the other translations. The popup remembers your choice."))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    SentenceRequestModeView(settings: model.settings)
                 }
                 .padding(.horizontal)
                 .padding(.top)
@@ -47,6 +65,7 @@ struct SentenceSettingsView: View {
                     Spacer()
                     Button {
                         Task {
+                            guard !model.settings.localQueriesOnly else { return }
                             await latencyTester.testAll(
                                 sources: sources,
                                 configurations: model.settings.llmProviderConfigurations
@@ -62,7 +81,7 @@ struct SentenceSettingsView: View {
                                 Image(systemName: "arrow.clockwise")
                                     .font(.system(size: 11, weight: .medium))
                             }
-                            Text(L("Refresh Latency"))
+                            Text(L("Test with sample text"))
                                 .font(.system(size: 12, weight: .medium))
                         }
                     }
@@ -74,7 +93,7 @@ struct SentenceSettingsView: View {
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .fill(.quaternary)
                     )
-                    .disabled(latencyTester.isTesting)
+                    .disabled(latencyTester.isTesting || model.settings.localQueriesOnly)
                 }
                 .padding(.horizontal)
                 .padding(.bottom)
@@ -88,15 +107,6 @@ struct SentenceSettingsView: View {
         .scrollIndicators(hidesScrollIndicator ? .hidden : .automatic, axes: .vertical)
         .onAppear {
             loadSources()
-            if !hasTestedLatency {
-                hasTestedLatency = true
-                Task {
-                    await latencyTester.testAll(
-                        sources: sources,
-                        configurations: model.settings.llmProviderConfigurations
-                    )
-                }
-            }
         }
     }
 
@@ -387,32 +397,10 @@ struct SentenceServiceRow: View {
         }
     }
 
-    // Localized subtitle that responds to language changes
     private var localizedSubtitle: String {
-        switch source.type {
-        case .native:
-            return L("System Translation")
-        case .google:
-            return L("Google web translation")
-        case .bing:
-            return L("Bing web translation")
-        case .youdao:
-            return L("Youdao web translation")
-        case .openAI:
-            return L("OpenAI API translation")
-        case .anthropic:
-            return L("Claude API translation")
-        case .gemini:
-            return L("Gemini API translation")
-        case .deepSeek:
-            return L("DeepSeek API translation")
-        case .zhipu:
-            return L("Zhipu API translation")
-        case .ollama:
-            return L("Local Ollama translation")
-        case .omlx:
-            return L("Local oMLX translation")
-        }
+        if source.isNative { return L("On this Mac") }
+        if settings.localQueriesOnly { return L("Paused for on-device queries") }
+        return L("Sends text to %@", settings.sentenceDestination(source.type))
     }
 
     @ViewBuilder
@@ -647,7 +635,9 @@ private struct ImageTranslationProviderRow: View {
                         }
                     }
 
-                    Text(provider.subtitle)
+                    Text(settings.localQueriesOnly
+                         ? L("Paused for on-device queries")
+                         : L("Sends the previewed image to %@", configuration.destination))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }

@@ -289,100 +289,35 @@ private struct SettingsWindowAccessor: NSViewRepresentable {
 
 struct GeneralSettingsView: View {
     @EnvironmentObject var model: AppModel
-    @StateObject private var localizationManager = LocalizationManager.shared
-    @State private var appeared = false
     var hidesScrollIndicator: Bool = false
-
-    private var supportsSelectedTextTranslation: Bool {
-        DistributionChannel.supportsSelectedTextTranslation
-    }
-
-    private var hasAnyTranslationCapability: Bool {
-        model.permissions.status.screenRecording
-            || (
-                supportsSelectedTextTranslation
-                    && (
-                model.settings.selectedTextTranslationEnabled
-                    && model.permissions.status.accessibility
-                    )
-            )
-    }
-
-    @available(macOS 15.0, *)
-    private var targetLanguageReady: Bool {
-        requiredLanguagePairs.allSatisfy { pair in
-            if pair.isSameLanguage {
-                return true
-            }
-            return model.languagePackManager?.getStatus(
-                from: pair.sourceIdentifier,
-                to: pair.targetIdentifier
-            ) == .installed
-        }
-    }
-
-    @available(macOS 15.0, *)
-    private var requiredLanguagePairs: [LookupLanguagePair] {
-        model.requiredLanguagePairsForCurrentSettings()
-    }
-
-    @available(macOS 15.0, *)
-    private func refreshLanguageStatuses() async {
-        guard let manager = model.languagePackManager else { return }
-        for pair in requiredLanguagePairs where !pair.isSameLanguage {
-            _ = await manager.checkLanguagePair(from: pair.sourceIdentifier, to: pair.targetIdentifier)
-        }
-    }
-
-    private var allReady: Bool {
-        if #available(macOS 15.0, *) {
-            return hasAnyTranslationCapability && targetLanguageReady
-        }
-        return hasAnyTranslationCapability
-    }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
-                // Permissions Section
-                VStack(spacing: 0) {
-                    GeneralPermissionRow(
-                        icon: "rectangle.dashed.badge.record",
-                        title: L("Screen Recording"),
-                        isGranted: model.permissions.status.screenRecording,
-                        action: { model.permissions.requestAndOpenScreenRecording() }
+                ReadingGuideView()
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(.background)
+                            .shadow(color: .black.opacity(0.04), radius: 8, x: 0, y: 2)
+                            .shadow(color: .black.opacity(0.02), radius: 1, x: 0, y: 1)
                     )
-
-                    if supportsSelectedTextTranslation {
-                        Divider()
-                            .padding(.horizontal, 14)
-                            .opacity(0.5)
-
-                        GeneralPermissionRow(
-                            icon: "figure.wave",
-                            title: L("Accessibility"),
-                            isGranted: model.permissions.status.accessibility,
-                            action: { model.permissions.requestAndOpenAccessibility() }
-                        )
-                    }
-                }
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(.background)
-                        .shadow(color: .black.opacity(0.04), radius: 8, x: 0, y: 2)
-                        .shadow(color: .black.opacity(0.02), radius: 1, x: 0, y: 1)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(.quaternary, lineWidth: 0.5)
-                )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(.quaternary, lineWidth: 0.5)
+                    )
 
                 // Settings Section
                 VStack(spacing: 0) {
-                    HotkeyKeycapSelector(selectedKey: $model.settings.singleKey)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
+                    VStack(spacing: 8) {
+                        HotkeyKeycapSelector(selectedKey: $model.settings.singleKey)
+                        Text(ReadingGuide(settings: model.settings).summary)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
 
                     Divider()
                         .padding(.horizontal, 14)
@@ -405,7 +340,7 @@ struct GeneralSettingsView: View {
                         )
                         .onChange(of: model.settings.bidirectionalTranslationEnabled) { _, _ in
                             Task { @MainActor in
-                                await refreshLanguageStatuses()
+                                _ = await model.refreshLanguageAvailabilityStatusForCurrentSettings()
                             }
                         }
 
@@ -414,107 +349,23 @@ struct GeneralSettingsView: View {
                             .opacity(0.5)
                     }
 
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L("Pronunciation"))
-                                .font(.system(size: 13, weight: .regular))
-                                .foregroundStyle(.primary)
-                            Text(L("Audio playback after translation"))
-                                .font(.system(size: 11, weight: .regular))
-                                .foregroundStyle(.tertiary)
-                        }
-                        Spacer()
-                        HStack(spacing: 6) {
-                            Text(L("Word"))
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(model.settings.playWordPronunciation ? Color.accentColor : .primary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(model.settings.playWordPronunciation ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.08))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .strokeBorder(model.settings.playWordPronunciation ? Color.accentColor.opacity(0.5) : Color.secondary.opacity(0.2), lineWidth: 1)
-                                )
-                                .onTapGesture {
-                                    model.settings.playWordPronunciation.toggle()
-                                }
-
-                            Text(L("Sentence"))
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(model.settings.playSentencePronunciation ? Color.accentColor : .primary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(model.settings.playSentencePronunciation ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.08))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .strokeBorder(model.settings.playSentencePronunciation ? Color.accentColor.opacity(0.5) : Color.secondary.opacity(0.2), lineWidth: 1)
-                                )
-                                .onTapGesture {
-                                    model.settings.playSentencePronunciation.toggle()
-                                }
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+                    WordAndSentenceToggleRow(
+                        title: L("Pronunciation"),
+                        subtitle: L("Audio playback after translation"),
+                        word: $model.settings.playWordPronunciation,
+                        sentence: $model.settings.playSentencePronunciation
+                    )
 
                     Divider()
                         .padding(.horizontal, 14)
                         .opacity(0.5)
 
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L("Copy to Clipboard"))
-                                .font(.system(size: 13, weight: .regular))
-                                .foregroundStyle(.primary)
-                            Text(L("Auto-copy original text after translation"))
-                                .font(.system(size: 11, weight: .regular))
-                                .foregroundStyle(.tertiary)
-                        }
-                        Spacer()
-                        HStack(spacing: 6) {
-                            Text(L("Word"))
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(model.settings.copyWord ? Color.accentColor : .primary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(model.settings.copyWord ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.08))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .strokeBorder(model.settings.copyWord ? Color.accentColor.opacity(0.5) : Color.secondary.opacity(0.2), lineWidth: 1)
-                                )
-                                .onTapGesture {
-                                    model.settings.copyWord.toggle()
-                                }
-
-                            Text(L("Sentence"))
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(model.settings.copySentence ? Color.accentColor : .primary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(model.settings.copySentence ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.08))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .strokeBorder(model.settings.copySentence ? Color.accentColor.opacity(0.5) : Color.secondary.opacity(0.2), lineWidth: 1)
-                                )
-                                .onTapGesture {
-                                    model.settings.copySentence.toggle()
-                                }
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
+                    WordAndSentenceToggleRow(
+                        title: L("Copy to Clipboard"),
+                        subtitle: L("Auto-copy original text after translation"),
+                        word: $model.settings.copyWord,
+                        sentence: $model.settings.copySentence
+                    )
 
                     Divider()
                         .padding(.horizontal, 14)
@@ -556,29 +407,6 @@ struct GeneralSettingsView: View {
                         )
                     }
 
-                    if supportsSelectedTextTranslation {
-                        Divider()
-                            .padding(.horizontal, 14)
-                            .opacity(0.5)
-
-                        ToggleRow(
-                            title: L("Translate Selected Text"),
-                            isOn: $model.settings.selectedTextTranslationEnabled
-                        )
-
-                        if model.settings.selectedTextTranslationEnabled {
-                            Divider()
-                                .padding(.horizontal, 28)
-                                .opacity(0.3)
-
-                            ToggleRow(
-                                title: L("Clipboard Fallback"),
-                                subtitle: L("Use Cmd+C to get selected text when accessibility fails (for WeChat, Telegram, etc.)"),
-                                isOn: $model.settings.selectedTextClipboardFallback
-                            )
-                        }
-                    }
-
                     Divider()
                         .padding(.horizontal, 14)
                         .opacity(0.5)
@@ -608,11 +436,15 @@ struct GeneralSettingsView: View {
                         .padding(.horizontal, 14)
                         .opacity(0.5)
 
-                    ToggleRow(
-                        title: L("Debug OCR Region"),
-                        subtitle: L("Show capture area when shortcut is pressed"),
-                        isOn: $model.settings.debugShowOcrRegion
-                    )
+                    DisclosureGroup(L("Advanced")) {
+                        ToggleRow(
+                            title: L("Debug OCR Region"),
+                            subtitle: L("Show capture area when shortcut is pressed"),
+                            isOn: $model.settings.debugShowOcrRegion
+                        )
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
                 }
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -624,48 +456,6 @@ struct GeneralSettingsView: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(.quaternary, lineWidth: 0.5)
                 )
-
-                // Status
-                HStack(spacing: 12) {
-                    if allReady {
-                        HStack(spacing: 6) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.green)
-                            Text(L("Ready to translate"))
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.secondary)
-                        }
-                        .transition(.opacity.combined(with: .scale(scale: 0.95)))
-                    }
-
-                    Spacer()
-
-                    Button {
-                        Task { @MainActor in
-                            await model.permissions.refreshStatusAsync()
-                            if #available(macOS 15.0, *) {
-                                await refreshLanguageStatuses()
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text(L("Refresh"))
-                                .font(.system(size: 11, weight: .medium))
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 10)
-                    .background(
-                        Capsule()
-                            .fill(.quaternary)
-                    )
-                    .contentShape(Capsule())
-                }
             }
             .padding()
             .background(
@@ -676,70 +466,35 @@ struct GeneralSettingsView: View {
         }
         .scrollIndicators(hidesScrollIndicator ? .hidden : .automatic, axes: .vertical)
         .background(Color(nsColor: .windowBackgroundColor))
-        .onAppear {
-            Task { @MainActor in
-                await model.permissions.refreshStatusAsync()
-                if #available(macOS 15.0, *) {
-                    await refreshLanguageStatuses()
-                }
-            }
-        }
     }
 }
 
 // MARK: - Helper Views
 
-struct GeneralPermissionRow: View {
-    let icon: String
+private struct WordAndSentenceToggleRow: View {
     let title: String
-    var subtitle: String? = nil
-    let isGranted: Bool
-    let action: () -> Void
+    let subtitle: String
+    @Binding var word: Bool
+    @Binding var sentence: Bool
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(isGranted ? .green : .secondary)
-                    .frame(width: 24)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 13, weight: .regular))
-                        .foregroundStyle(.primary)
-                    if let subtitle = subtitle {
-                        Text(subtitle)
-                            .font(.system(size: 11, weight: .regular))
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-
-                Spacer()
-
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(isGranted ? Color.green : Color.orange)
-                        .frame(width: 6, height: 6)
-                        .shadow(color: isGranted ? .green.opacity(0.5) : .orange.opacity(0.5), radius: 3)
-
-                    Text(isGranted ? L("Granted") : L("Required"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(isGranted ? .green : .orange)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    Capsule()
-                        .fill(isGranted ? Color.green.opacity(0.1) : Color.orange.opacity(0.1))
-                )
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .contentShape(Rectangle())
+            Spacer(minLength: 0)
+            Toggle(L("Word"), isOn: $word)
+                .accessibilityLabel("\(title) · \(L("Word"))")
+            Toggle(L("Sentence"), isOn: $sentence)
+                .accessibilityLabel("\(title) · \(L("Sentence"))")
         }
-        .buttonStyle(.plain)
-        .animation(.easeInOut(duration: 0.25), value: isGranted)
+        .toggleStyle(.checkbox)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 }
 
@@ -757,11 +512,11 @@ struct ToggleRow: View {
                 if let subtitle = subtitle {
                     Text(subtitle)
                         .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 }
             }
             Spacer()
-            Toggle("", isOn: $isOn)
+            Toggle(title, isOn: $isOn)
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
@@ -775,31 +530,26 @@ struct DoubleTapSentenceTranslationModePickerRow: View {
     @Binding var mode: DoubleTapSentenceTranslationMode
 
     var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
                 Text(L("Translation Range"))
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(1)
-                Text(L("Used for double-tap sentence translation"))
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(L("Used for double-tap sentence translation"))
-            }
-            Spacer()
-            Picker("", selection: $mode) {
-                ForEach(DoubleTapSentenceTranslationMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
+                Spacer()
+                Picker(L("Translation Range"), selection: $mode) {
+                    ForEach(DoubleTapSentenceTranslationMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
                 }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .tint(.accentColor)
+                .frame(width: 180, alignment: .trailing)
             }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .tint(.accentColor)
-            .frame(width: 180, alignment: .trailing)
+            Text(mode == .cursorParagraph
+                 ? L("Automatic paragraph detection captures the display under the pointer on this Mac.")
+                 : L("Screen capture is limited to the area you select."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -874,7 +624,7 @@ struct SentenceTranslationPresentationModePickerRow: View {
                     .truncationMode(.tail)
             }
             Spacer()
-            Picker("", selection: $mode) {
+            Picker(L("Sentence Display"), selection: $mode) {
                 ForEach(SentenceTranslationPresentationMode.allCases) { mode in
                     Text(mode.displayName).tag(mode)
                 }
@@ -889,18 +639,8 @@ struct SentenceTranslationPresentationModePickerRow: View {
     }
 }
 
-@available(macOS 15.0, *)
-struct GeneralTranslationLanguageRow: View {
-    @Binding var targetLanguage: String
-    @Binding var sourceLanguage: String
-    @EnvironmentObject var model: AppModel
-    @State private var showingUnavailableAlert = false
-    @State private var unavailableAlertTitle = ""
-    @State private var missingLanguagesMessage = ""
-    @State private var unavailablePair: LookupLanguagePair?
-    @State private var activeLanguageStatusRefreshCount = 0
-
-    private let commonLanguages: [(id: String, name: String)] = [
+enum TranslationLanguages {
+    static let common: [(id: String, name: String)] = [
         ("zh-Hans", "简体中文"),
         ("zh-Hant", "繁體中文"),
         ("en", "English"),
@@ -916,6 +656,20 @@ struct GeneralTranslationLanguageRow: View {
         ("th", "ไทย"),
         ("vi", "Tiếng Việt"),
     ]
+}
+
+@available(macOS 15.0, *)
+struct GeneralTranslationLanguageRow: View {
+    @Binding var targetLanguage: String
+    @Binding var sourceLanguage: String
+    @EnvironmentObject var model: AppModel
+    @State private var showingUnavailableAlert = false
+    @State private var unavailableAlertTitle = ""
+    @State private var missingLanguagesMessage = ""
+    @State private var unavailablePair: LookupLanguagePair?
+    @State private var activeLanguageStatusRefreshCount = 0
+
+    private let commonLanguages = TranslationLanguages.common
 
     private enum LanguageRole {
         case source
@@ -933,7 +687,7 @@ struct GeneralTranslationLanguageRow: View {
 
                 languageStatusIcon(for: .source)
 
-                Picker("", selection: $sourceLanguage) {
+                Picker(L("Translate from"), selection: $sourceLanguage) {
                     ForEach(commonLanguages, id: \.id) { lang in
                         Text(verbatim: languageMenuLabel(for: .source, language: lang)).tag(lang.id)
                     }
@@ -952,7 +706,7 @@ struct GeneralTranslationLanguageRow: View {
 
                 languageStatusIcon(for: .target)
 
-                Picker("", selection: $targetLanguage) {
+                Picker(L("Translate to"), selection: $targetLanguage) {
                     ForEach(commonLanguages, id: \.id) { lang in
                         Text(verbatim: languageMenuLabel(for: .target, language: lang)).tag(lang.id)
                     }

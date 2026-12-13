@@ -926,6 +926,26 @@ final class ParagraphOverlayLayoutTests: XCTestCase {
         XCTAssertFalse(metrics.allowsPhoneticBadgeHorizontalCompression)
     }
 
+    func testWordHeaderMakesRoomForLongWordsBeforeMovingControlsBelow() {
+        func header(_ word: String, width: CGFloat) -> WordOverlayHeaderLayoutPolicy.Metrics {
+            WordOverlayHeaderLayoutPolicy.resolve(
+                panelWidth: width, horizontalPadding: 18, controlGroupWidth: 132,
+                gapBetweenIdentityAndControls: 12, word: word, phonetic: "ˌɪntərnæʃənələˈzeɪʃən"
+            )
+        }
+        XCTAssertFalse(header("charge", width: 380).compactControls)
+        let regular = header("internationalization", width: 380)
+        XCTAssertTrue(regular.compactControls)
+        XCTAssertFalse(regular.stacksControls)
+        XCTAssertEqual(regular.titleMaxWidth, 224)
+        XCTAssertFalse(regular.allowsPhoneticBadgeHorizontalCompression)
+
+        let narrow = header("internationalization", width: 300)
+        XCTAssertTrue(narrow.stacksControls)
+        XCTAssertEqual(narrow.titleMaxWidth, 264)
+        XCTAssertFalse(narrow.allowsPhoneticBadgeHorizontalCompression)
+    }
+
     func testWordOverlayHeaderLayoutNormalizesDisplayedPhonetic() {
         XCTAssertEqual(
             WordOverlayHeaderLayoutPolicy.displayedPhonetic("  pəˈtɪkjʊlə  "),

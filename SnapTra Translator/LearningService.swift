@@ -40,6 +40,10 @@ final class LearningService: ObservableObject {
     private let modelContext: ModelContext
     private let isRecordingEnabled: @MainActor () -> Bool
 
+    private let favoritesInMemory: Bool
+    lazy var favorites = WordFavoriteStore(inMemory: favoritesInMemory)
+    let historyDidDeleteRecords = PassthroughSubject<Void, Never>()
+
     @Published var visibleWords: [WordRecord] = []
     @Published var visibleRows: [WordRecordRowModel] = []
     @Published var totalWordCount = 0
@@ -67,9 +71,11 @@ final class LearningService: ObservableObject {
 
     init(
         modelContext: ModelContext,
+        favoritesInMemory: Bool = true,
         isRecordingEnabled: @escaping @MainActor () -> Bool = { true }
     ) {
         self.modelContext = modelContext
+        self.favoritesInMemory = favoritesInMemory
         self.isRecordingEnabled = isRecordingEnabled
     }
 
@@ -253,6 +259,7 @@ final class LearningService: ObservableObject {
         modelContext.delete(record)
         do {
             try modelContext.save()
+            historyDidDeleteRecords.send()
             await refreshAfterMutation()
         } catch {
             print("Failed to delete word record: \(error)")
@@ -272,6 +279,7 @@ final class LearningService: ObservableObject {
             masteredCount = 0
             currentOffset = 0
             hasMoreWords = false
+            historyDidDeleteRecords.send()
             return true
         } catch {
             print("Failed to clear all word records: \(error)")
@@ -350,6 +358,7 @@ final class LearningService: ObservableObject {
                 try modelContext.save()
             }
 
+            if deletedCount > 0 { historyDidDeleteRecords.send() }
             await refreshAfterMutation()
         } catch {
             print("Failed to cleanup old records: \(error)")
@@ -447,5 +456,73 @@ final class LearningService: ObservableObject {
         guard let identifier else { return nil }
         let normalized = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
         return normalized.isEmpty ? nil : normalized
+    }
+}
+
+struct QuickReviewCard: Identifiable {
+    let id: String
+    let word: String
+    let language: String?
+    let definition: String
+    let isFavorite: Bool
+}
+
+extension LearningService {
+    func reviewCards(includeRepeated: Bool, now: Date = Date()) throws -> [QuickReviewCard] {
+        let due = favorites.records.values.filter {
+            ($0.nextReviewDate.map { $0 <= now } ?? false) && $0.definitionText != nil
+        }.sorted { ($0.nextReviewDate ?? .distantFuture) < ($1.nextReviewDate ?? .distantFuture) }
+        var cards = due.prefix(3).compactMap { favorite -> QuickReviewCard? in
+            guard let definition = favorite.definitionText else { return nil }
+            return QuickReviewCard(
+                id: favorite.key, word: favorite.word, language: favorite.sourceLanguageIdentifier,
+                definition: definition, isFavorite: true
+            )
+        }
+        guard includeRepeated, cards.count < 3 else { return cards }
+
+        // Skip every favorited word, including ones whose next review isn't due yet.
+        var descriptor = FetchDescriptor<WordRecord>(predicate: #Predicate {
+            $0.lookupCount >= 2 && !$0.isMastered && $0.definitionText != nil
+        }, sortBy: Self.wordSortDescriptors)
+        descriptor.fetchLimit = pageSize
+        repeat {
+            let batch = try modelContext.fetch(descriptor)
+            for record in batch {
+                let key = WordFavorite.key(for: record.word, language: record.sourceLanguageIdentifier)
+                guard favorites.records[key] == nil, let definition = record.definitionText,
+                      record.lastReviewDate == nil || (record.nextReviewDate ?? .distantFuture) <= now else { continue }
+                cards.append(QuickReviewCard(
+                    id: key, word: record.word, language: record.sourceLanguageIdentifier,
+                    definition: definition, isFavorite: false
+                ))
+                if cards.count == 3 { return cards }
+            }
+            if batch.count < pageSize { break }
+            descriptor.fetchOffset = (descriptor.fetchOffset ?? 0) + batch.count
+        } while true
+        return cards
+    }
+
+    func answer(_ card: QuickReviewCard, remembered: Bool) async -> Bool {
+        if card.isFavorite { return favorites.review(key: card.id, remembered: remembered) }
+        let word = card.word
+        do {
+            let descriptor = FetchDescriptor<WordRecord>(predicate: #Predicate { $0.word == word })
+            guard let record = try modelContext.fetch(descriptor).first,
+                  record.sourceLanguageIdentifier == card.language, !record.isMastered else { return true }
+            if remembered {
+                record.advanceReviewStage()
+            } else {
+                record.resetReview()
+                record.lastReviewDate = Date()
+            }
+            try modelContext.save()
+            await refreshAfterMutation()
+            return true
+        } catch {
+            modelContext.rollback()
+            return false
+        }
     }
 }

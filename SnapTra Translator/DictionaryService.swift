@@ -60,6 +60,8 @@ final class DictionaryService {
             return localEntry
         }
 
+        guard source.type.isOnline else { return nil }
+        try Task.checkCancellation()
         return try await onlineService.lookup(
             normalized,
             source: source.type,

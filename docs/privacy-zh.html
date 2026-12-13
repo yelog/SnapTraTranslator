@@ -189,163 +189,69 @@
             <img src="app-icon.png" alt="SnapTra Translator" class="app-icon">
             <h1>隐私政策</h1>
             <p class="subtitle">SnapTra Translator</p>
-            <span class="last-updated">最后更新：2026 年 1 月 28 日</span>
+            <span class="last-updated">更新于 2026 年 12 月 13 日</span>
         </header>
 
         <div class="content">
             <div class="highlight">
-                <p><strong>隐私优先：</strong>SnapTra Translator 在设计时充分考虑了您的隐私。我们不收集、存储或传输任何个人信息。所有翻译都在您的设备上本地完成。</p>
+                <p>屏幕文字识别（OCR）在 Mac 上完成。查询是否联网取决于系统版本、服务设置和所用功能。处理敏感资料前，请先检查「设置 → 服务」。</p>
             </div>
 
             <div class="section">
-                <h2>概述</h2>
-                <p>SnapTra Translator（"本应用"）是一款 macOS 应用程序，使用光学字符识别 (OCR) 和 Apple 内置的翻译框架提供屏幕文字的即时翻译。本隐私政策说明应用如何处理信息。</p>
-            </div>
-
-            <div class="section">
-                <h2>我们不收集的信息</h2>
-                <p>本应用不收集、传输或共享以下任何信息：</p>
+                <h2>什么时候会读取屏幕或选中文字</h2>
+                <p>屏幕取词和框选翻译都需要「屏幕录制」权限。SnapTra 在查询时获取画面，供本机识别或生成图片翻译所需的区域图，不会建立屏幕录像库。</p>
                 <ul>
-                    <li><strong>个人信息：</strong>不收集姓名、电子邮件地址、电话号码或其他个人身份信息</li>
-                    <li><strong>屏幕内容：</strong>通过 OCR 捕获的文字在本地处理，绝不会发送到我们的服务器或任何第三方</li>
-                    <li><strong>翻译历史：</strong>应用不存储或追踪您的翻译历史</li>
-                    <li><strong>使用统计：</strong>我们不收集分析数据、崩溃报告或使用统计信息</li>
-                    <li><strong>位置数据：</strong>应用不访问或收集您的位置信息</li>
-                    <li><strong>设备信息：</strong>不收集设备标识符、系统信息或硬件详细信息</li>
+                    <li>指向单词时，截取指针附近的小块区域。按住连续查词时，随指针移动重复取图。</li>
+                    <li>双按默认快捷键左 Control 后，手动框选只截取框内区域。改用自动取段后，会在本机截取指针所在显示器的画面，定位文字行或段落。</li>
+                    <li>GitHub 直装版可借助「辅助功能」读取兼容应用的选中文字，部分场景也可读取指针下的文本。开启剪贴板回退后，取文失败时可能模拟复制并临时使用系统剪贴板。支持写回的直装测试版仅在您选择替换时尝试修改选区。原位显示只覆盖画面。</li>
+                    <li>Mac App Store 版不提供上述直接读取选区和写回功能。两个版本都可识别屏幕文字。可在「系统设置 → 隐私与安全性」撤回授权。</li>
                 </ul>
             </div>
 
             <div class="section">
-                <h2>本地存储在您设备上的数据</h2>
-                <p>应用仅出于功能目的在您的 Mac 上本地存储以下信息：</p>
-
-                <h3>用户偏好设置</h3>
+                <h2>哪些内容会发送给服务商</h2>
                 <ul>
-                    <li><strong>快捷键设置：</strong>您选择的用于激活翻译的键盘快捷键</li>
-                    <li><strong>语言偏好：</strong>选择的源语言和目标语言</li>
-                    <li><strong>功能设置：</strong>如"播放发音"、"持续翻译"和"登录时启动"等偏好设置</li>
+                    <li>系统翻译、系统语音及已安装的离线词典在本机处理查询。新安装时，macOS 15 及以上默认使用系统句译，需要相应的语言包。macOS 14 默认使用有道在线句译。</li>
+                    <li>在线词典接收所查词语。在线翻译和自定义模型接收要翻译的文字及语种等必要参数。在线发音接收要朗读的文字。自动发音和连续查询可能多次发送内容。启用并行请求时，多个服务会收到同一段文字。</li>
+                    <li>自定义模型使用您配置的地址。即使地址指向本机，后续是否转发也取决于该服务。请核对服务商、地址和隐私条款。服务商可接触连接所需的网络信息，其保存和使用规则由服务商决定。</li>
+                    <li>图片翻译默认关闭。配置并使用百度图片翻译时，会将框选的区域图片，或自动取段后裁出的行或段落图片，提交至配置的接口。图片中可能包括文字以外的内容。自动定位所用的整屏画面不会作为整屏截图直接提交。</li>
                 </ul>
             </div>
 
             <div class="section">
-                <h2>系统权限</h2>
-                <p>应用请求以下 macOS 权限：</p>
-
-                <h3>屏幕录制权限</h3>
-                <ul>
-                    <li><strong>用途：</strong>从屏幕捕获文字以进行 OCR 翻译</li>
-                    <li><strong>使用方式：</strong>仅在您按下快捷键时捕获光标周围的小区域</li>
-                    <li><strong>存储：</strong>捕获的图像在内存中处理，翻译后立即丢弃</li>
-                    <li><strong>不录制：</strong>应用不录制或保存您的屏幕。它仅对捕获的文字执行实时 OCR</li>
-                </ul>
-
-                <p><strong>注意：</strong>您可以随时在系统设置 > 隐私与安全性 > 屏幕录制中撤销此权限。</p>
+                <h2>如何限制联网</h2>
+                <p>在提供「仅在本机处理查询」开关的版本中，打开后会暂停在线词典、在线句译、所有自定义模型和图片发送，发音改用系统语音。本机服务不可用时不会自动改用在线服务。该开关不阻止应用更新检查、词典或语言包下载，也无法撤回已经发出的请求。</p>
+                <p>提供「看本句」的版本会在向外部服务发送原句前显示文字和接收方。按需对比模式只先请求排在最前的可用服务，选择另一来源后才会向该来源发送文字。提供图片预览的版本在每次发送前可取消或重选。较早版本可能直接发送区域图片、并行请求多个服务或在打开服务页时用固定示例测速。请以安装版本中实际提供的控制项为准。</p>
             </div>
 
             <div class="section">
-                <h2>屏幕录制数据说明</h2>
-                <p>本节根据 App Store 审核要求，说明应用对屏幕录制数据的使用方式。</p>
-
-                <h3>使用屏幕录制的功能</h3>
+                <h2>哪些内容会保存在 Mac 上</h2>
                 <ul>
-                    <li><strong>即时 OCR 翻译：</strong>当您按下快捷键时，应用会捕获光标周围的小区域以识别屏幕文字。</li>
-                    <li><strong>持续翻译（可选）：</strong>启用后，应用会在您移动鼠标时周期性捕获光标附近的小区域，以提供连续翻译。</li>
-                </ul>
-
-                <h3>通过屏幕录制收集的数据</h3>
-                <ul>
-                    <li><strong>屏幕图像：</strong>光标周围的小范围图像，可能包含屏幕文字和附近的界面元素。</li>
-                    <li><strong>识别文本：</strong>从图像中通过 OCR 提取出的文字。</li>
-                </ul>
-
-                <h3>收集与使用目的</h3>
-                <ul>
-                    <li>用于 OCR 识别屏幕文字。</li>
-                    <li>用于翻译识别到的文字并在悬浮气泡中显示结果。</li>
-                </ul>
-
-                <h3>共享与披露</h3>
-                <ul>
-                    <li><strong>不与第三方共享：</strong>屏幕录制数据不会分享给任何第三方。</li>
-                    <li><strong>不上传服务器：</strong>所有处理均在本地设备完成。</li>
-                </ul>
-
-                <h3>存储与保留</h3>
-                <ul>
-                    <li><strong>仅在内存中处理：</strong>捕获的图像和 OCR 文本仅在内存中处理。</li>
-                    <li><strong>即时丢弃：</strong>翻译完成后立即丢弃相关数据。</li>
-                    <li><strong>无持久化存储：</strong>不会把屏幕录制数据保存到磁盘或同步到云端。</li>
+                    <li>偏好设置包括快捷键、语种、服务和自定义地址。模型密钥与图片服务访问令牌由系统钥匙串管理。可在相应服务设置中修改或清除。</li>
+                    <li>默认在本机记录查过的词、查词次数、时间、语种、可用释义及复习进度。在「设置 → 服务 → 学习」中可关闭后续记录、查看、导出或清空已有记录。关闭记录时，您可以选择保留或清空之前的数据。</li>
+                    <li>提供收藏的版本中，收藏与自动记录分开。关闭自动记录后仍可主动收藏。周边原句仅在您另行选择保存片段时随收藏保留。清空查词记录不会清空收藏，请在收藏中单独移除。</li>
+                    <li>查询截图默认不作为学习历史保存。您主动复制或启用自动复制的内容会进入系统剪贴板。导出文件由您选择保存位置，清空记录不会删除已导出的文件。</li>
                 </ul>
             </div>
 
             <div class="section">
-                <h2>翻译工作原理</h2>
-                <p>所有翻译处理都在<strong>您的设备上本地</strong>完成：</p>
-                <ol>
-                    <li>当您按下快捷键并将光标悬停在文字上时，应用捕获光标周围的小区域</li>
-                    <li>Apple 的 Vision 框架（macOS 内置）执行 OCR 从图像中提取文字</li>
-                    <li>Apple 的翻译框架（macOS 15+ 内置）翻译文字</li>
-                    <li>翻译后的文字显示在悬浮气泡中</li>
-                    <li>所有捕获的图像和文字在显示后立即丢弃</li>
-                </ol>
-
-                <p><strong>不会向外部服务器发送数据。</strong>所有处理都使用 Apple 内置的设备端框架。</p>
+                <h2>其他网络活动</h2>
+                <p>下载词典、获取系统语言包和检查直装版更新可能会连接相关下载或更新服务。测速使用固定示例。提供手动测速按钮的新版只在您主动测试时发起测速。</p>
             </div>
 
             <div class="section">
-                <h2>第三方服务</h2>
-                <p>应用不使用任何第三方服务、分析工具或广告网络。</p>
-            </div>
-
-            <div class="section">
-                <h2>数据安全</h2>
+                <h2>更新与联系</h2>
+                <p>本页会随功能变化更新。反馈问题时，请先移除截图、原文或配置中的个人资料和访问凭据。</p>
                 <ul>
-                    <li>应用存储的所有数据都保存在您的设备本地</li>
-                    <li>应用使用 macOS 沙箱以提供额外的安全性</li>
-                    <li>不会为翻译或数据收集目的建立网络连接</li>
-                    <li>您的数据受 Mac 内置安全功能的保护</li>
-                </ul>
-            </div>
-
-            <div class="section">
-                <h2>儿童隐私</h2>
-                <p>应用不会有意收集儿童的信息。由于我们不收集任何个人信息，本应用对所有年龄段的用户都是安全的。</p>
-            </div>
-
-            <div class="section">
-                <h2>您的权利</h2>
-                <p>由于应用不在我们的服务器上收集或存储个人信息：</p>
-                <ul>
-                    <li><strong>数据访问：</strong>您的所有数据都本地存储在设备上，仅您可以访问</li>
-                    <li><strong>数据删除：</strong>您可以通过卸载应用或在应用设置中重置偏好设置来删除所有应用数据</li>
-                    <li><strong>数据可移植性：</strong>不适用，因为我们不收集数据</li>
-                </ul>
-            </div>
-
-            <div class="section">
-                <h2>隐私政策的变更</h2>
-                <p>我们可能会不时更新本隐私政策。任何更改都将在本页面上发布，并更新"最后更新"日期。继续使用应用即表示接受更新后的政策。</p>
-            </div>
-
-            <div class="section">
-                <h2>开源</h2>
-                <p>SnapTra Translator 的文档和网站是开源的。您可以在以下地址查看我们的代码并验证我们的隐私实践：</p>
-                <p><a href="https://github.com/yelog/SnapTraTranslator" target="_blank">https://github.com/yelog/SnapTraTranslator</a></p>
-            </div>
-
-            <div class="section">
-                <h2>联系我们</h2>
-                <p>如果您对本隐私政策或应用的数据处理有任何疑问，请联系我们：</p>
-                <ul>
-                    <li><strong>GitHub Issues：</strong><a href="https://github.com/yelog/SnapTraTranslator/issues" target="_blank">报告问题</a></li>
-                    <li><strong>GitHub Discussions：</strong><a href="https://github.com/yelog/SnapTraTranslator/discussions" target="_blank">开始讨论</a></li>
+                    <li><strong>GitHub Issues</strong>　<a href="https://github.com/yelog/SnapTraTranslator/issues" target="_blank">报告问题</a></li>
+                    <li><strong>GitHub Discussions</strong>　<a href="https://github.com/yelog/SnapTraTranslator/discussions" target="_blank">开始讨论</a></li>
                 </ul>
             </div>
         </div>
 
         <footer>
             <p>&copy; 2026 SnapTra Translator. 保留所有权利。</p>
-            <p><a href="index.html">返回首页</a> | <a href="https://snaptra.yelog.org">网站</a></p>
+            <p><a href="index.html">返回首页</a> | <a href="privacy.html" lang="en">English</a></p>
         </footer>
     </div>
 </body>

@@ -139,6 +139,8 @@ final class HotkeyManager {
     private var localMonitor: Any?
     private var activeSingleKey: SingleKey?
     private var isTargetKeyDown = false
+    private var keyDownsAtPress: UInt32 = 0
+    private let keyDownCount: () -> UInt32
     private var pendingRelease: DispatchWorkItem?
     private var releaseGeneration: UInt64 = 0
     private var monitorGeneration: UUID?
@@ -150,10 +152,14 @@ final class HotkeyManager {
     var isHotkeyHeld: Bool { gestureStateMachine.isSingleKeyDown }
 
     init(
+        keyDownCount: @escaping () -> UInt32 = {
+            CGEventSource.counterForEventType(.combinedSessionState, eventType: .keyDown)
+        },
         scheduleReleaseWorkItem: @escaping (DispatchWorkItem, TimeInterval) -> Void = { workItem, delay in
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
         }
     ) {
+        self.keyDownCount = keyDownCount
         self.scheduleReleaseWorkItem = scheduleReleaseWorkItem
     }
 
@@ -249,6 +255,7 @@ final class HotkeyManager {
             }
 
             invalidatePendingRelease()
+            keyDownsAtPress = keyDownCount()
             let events = gestureStateMachine.handlePress(now: now)
             emit(events)
         } else {
@@ -256,6 +263,13 @@ final class HotkeyManager {
             invalidatePendingRelease()
 
             let resolution = gestureStateMachine.handleRelease(now: now)
+            // A modifier used with a regular key must not leave an input panel
+            // over the active app. Compare counts without observing typed keys.
+            if case .delayed(_, .tap) = resolution, keyDownCount() != keyDownsAtPress {
+                gestureStateMachine.reset()
+                onRelease?()
+                return
+            }
             handleReleaseResolution(resolution)
         }
     }

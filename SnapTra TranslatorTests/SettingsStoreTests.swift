@@ -51,6 +51,7 @@ final class SettingsStoreMigrationTests: XCTestCase {
         AppSettingKey.selectedTextTranslationEnabled,
         AppSettingKey.hideOriginalTextInSentenceOverlay,
         AppSettingKey.showsAllSentenceTranslations,
+        AppSettingKey.requestsSentenceTranslationsInParallel,
         AppSettingKey.sentenceTranslationPresentationMode,
         AppSettingKey.imageTranslationSource,
         AppSettingKey.imageTranslationSourceEnabled,
@@ -180,6 +181,73 @@ final class SettingsStoreMigrationTests: XCTestCase {
             SentenceTranslationSource.SourceType.llmProviderTypes
         )
         XCTAssertTrue(migrated.filter { $0.type.isLLMProvider }.allSatisfy { !$0.isEnabled })
+    }
+
+    func testNewUsersOnlyRequestTheFirstEnabledSourceAfterAddingServicesAndRelaunching() {
+        let defaults = makeDefaults()
+        let settings = SettingsStore(defaults: defaults, loginItemStatus: false)
+        XCTAssertFalse(settings.requestsSentenceTranslationsInParallel)
+        XCTAssertEqual(settings.initialSentenceTranslationSources.count, 1)
+        settings.sentenceTranslationSources = [
+            .init(id: UUID(), type: .google, isEnabled: false),
+            .init(id: UUID(), type: .bing, isEnabled: true),
+            .init(id: UUID(), type: .native, isEnabled: true),
+        ]
+        let restored = SettingsStore(defaults: defaults, loginItemStatus: false)
+        XCTAssertFalse(restored.requestsSentenceTranslationsInParallel)
+        XCTAssertEqual(restored.initialSentenceTranslationSources.map(\.type), [.bing])
+        restored.showsAllSentenceTranslations.toggle()
+        XCTAssertEqual(restored.initialSentenceTranslationSources.map(\.type), [.bing])
+        restored.requestsSentenceTranslationsInParallel = true
+        XCTAssertEqual(restored.initialSentenceTranslationSources.map(\.type), [.bing, .native])
+    }
+
+    func testExistingParallelSetupIsPreservedUntilTheUserExplicitlyChangesIt() throws {
+        let defaults = makeDefaults()
+        let sources: [SentenceTranslationSource] = [
+            .init(id: UUID(), type: .native, isEnabled: true),
+            .init(id: UUID(), type: .youdao, isEnabled: true),
+        ]
+        defaults.set(try JSONEncoder().encode(sources), forKey: "sentenceTranslationSources")
+        let settings = SettingsStore(defaults: defaults, loginItemStatus: false)
+        XCTAssertTrue(settings.requestsSentenceTranslationsInParallel)
+        XCTAssertEqual(settings.initialSentenceTranslationSources, sources)
+        settings.requestsSentenceTranslationsInParallel = false
+        let restored = SettingsStore(defaults: defaults, loginItemStatus: false)
+        XCTAssertEqual(restored.initialSentenceTranslationSources.map(\.type), [.native])
+    }
+
+    func testServicesAddedByMigrationDoNotEnableParallelRequests() throws {
+        let defaults = makeDefaults()
+        let saved = [SentenceTranslationSource(id: UUID(), type: .bing, isEnabled: true)]
+        defaults.set(try JSONEncoder().encode(saved), forKey: "sentenceTranslationSources")
+        let settings = SettingsStore(defaults: defaults, loginItemStatus: false)
+        XCTAssertFalse(settings.requestsSentenceTranslationsInParallel)
+        XCTAssertEqual(settings.initialSentenceTranslationSources, saved)
+    }
+
+    func testLocalModeFiltersInitialRequestsAndComparisonChoicesEvenInParallel() {
+        let settings = SettingsStore(defaults: makeDefaults(), loginItemStatus: false)
+        settings.sentenceTranslationSources = [
+            .init(id: UUID(), type: .bing, isEnabled: true),
+            .init(id: UUID(), type: .native, isEnabled: true),
+            .init(id: UUID(), type: .ollama, isEnabled: true),
+        ]
+        let content = ParagraphOverlayContent(
+            originalText: "Please charge the battery.",
+            translationState: .loading,
+            sourceLanguageIdentifier: "en",
+            selectedTargetLanguageIdentifier: "zh-Hans"
+        )
+        XCTAssertEqual(content.unrequestedSources(in: settings.availableSentenceSources).map(\.type), [.bing, .ollama])
+        settings.localQueriesOnly = true
+        for parallel in [false, true] {
+            settings.requestsSentenceTranslationsInParallel = parallel
+            XCTAssertEqual(settings.initialSentenceTranslationSources.map(\.type), [.native])
+            XCTAssertTrue(content.unrequestedSources(in: settings.availableSentenceSources).isEmpty)
+        }
+        settings.sentenceTranslationSources[1].isEnabled = false
+        XCTAssertTrue(settings.initialSentenceTranslationSources.isEmpty)
     }
 
     func testZhipuProviderNameUsesLocalizedEnglishDisplayName() {
@@ -449,15 +517,17 @@ final class SettingsStoreMigrationTests: XCTestCase {
         XCTAssertEqual(SentenceTranslationPresentationMode.imageTranslation.displayName, "Image Translation")
     }
 
-    func testSentenceTranslationPresentationModeMarksInPlaceAsBeta() {
+    func testTemporaryDisplayIsDistinctFromWritingToSelection() {
         let localizationManager = LocalizationManager.shared
         defer { localizationManager.setLanguage(.system) }
 
         localizationManager.setLanguage(.english)
-        XCTAssertEqual(SentenceTranslationPresentationMode.inPlace.displayName, "In-place (Beta)")
+        XCTAssertEqual(SentenceTranslationPresentationMode.inPlace.displayName, "In place (document unchanged)")
+        XCTAssertEqual(L("Replace Original"), "Replace Selection with Translation (Beta)")
 
         localizationManager.setLanguage(.chineseSimplified)
-        XCTAssertEqual(SentenceTranslationPresentationMode.inPlace.displayName, "原文替换（Beta）")
+        XCTAssertEqual(SentenceTranslationPresentationMode.inPlace.displayName, "原位显示（不改文档）")
+        XCTAssertEqual(L("Replace Original"), "用译文替换选区（Beta）")
     }
 
     func testImageTranslationSourceDefaultsToDisabledBaidu() {

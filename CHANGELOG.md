@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Try the current shortcut in Settings, see enabled gestures in the menu bar and open a text entry panel without screen access.
+- Review the sentence around a word, check the highlighted occurrence, correct OCR text or select a larger area. Preview the text and recipients before translating context with an external service.
+- Restrict queries to built-in and offline services, inspect custom service hosts and preview the exact image before each image translation.
+- Save favorites independently of lookup history. Optionally include the original excerpt, review up to three words and export favorites.
+
+### Changed
+
+- New installations request one sentence translation at a time. Existing multi-service configurations retain parallel requests. The first readable source stays selected until you choose another or its stream fails.
+- Test service latency only on request, using sample text. Distinguish temporary in-place display from replacing selected text in the direct download.
+
+### Fixed
+
+- Offer recovery after a missed tap while keeping continuous scanning quiet over blank areas.
+- Wait for a complete in-place translation and return to the panel after all requests fail. Keep unverified paste results available to copy without repeating the write.
+
 ## [1.3.11-beta.10] - 2026-12-10
 
 ### Added

@@ -189,163 +189,69 @@
             <img src="app-icon.png" alt="SnapTra Translator" class="app-icon">
             <h1>Privacy Policy</h1>
             <p class="subtitle">SnapTra Translator</p>
-            <span class="last-updated">Last Updated: January 28, 2026</span>
+            <span class="last-updated">Updated December 13, 2026</span>
         </header>
 
         <div class="content">
             <div class="highlight">
-                <p><strong>Privacy First:</strong> SnapTra Translator is designed with your privacy in mind. We do not collect, store, or transmit any personal information. All translation happens locally on your device.</p>
+                <p>Screen text recognition (OCR) runs on your Mac. Your version of macOS, enabled features and service choices determine what leaves the device. Check Settings → Service before using sensitive material.</p>
             </div>
 
             <div class="section">
-                <h2>Overview</h2>
-                <p>SnapTra Translator ("the App") is a macOS application that provides instant translation of on-screen text using Optical Character Recognition (OCR) and Apple's built-in Translation framework. This privacy policy explains how the App handles information.</p>
-            </div>
-
-            <div class="section">
-                <h2>Information We Do NOT Collect</h2>
-                <p>The App does not collect, transmit, or share any of the following:</p>
+                <h2>Screen and selection access</h2>
+                <p>Screen lookup and region translation use Screen Recording permission. SnapTra captures frames for recognition or image translation when you use these features. It does not build a library of screen recordings.</p>
                 <ul>
-                    <li><strong>Personal Information:</strong> No names, email addresses, phone numbers, or other personally identifiable information</li>
-                    <li><strong>Screen Content:</strong> Text captured via OCR is processed locally and never sent to our servers or any third parties</li>
-                    <li><strong>Translation History:</strong> The App does not store or track your translation history</li>
-                    <li><strong>Usage Analytics:</strong> We do not collect analytics, crash reports, or usage statistics</li>
-                    <li><strong>Location Data:</strong> The App does not access or collect your location</li>
-                    <li><strong>Device Information:</strong> No device identifiers, system information, or hardware details are collected</li>
+                    <li>Word lookup captures a small area around the pointer. Continuous mode repeats this as you move.</li>
+                    <li>Double-tapping left Control selects a region by default. Manual selection captures that region. Automatic paragraph detection captures the display under the pointer on your Mac to locate a line or paragraph.</li>
+                    <li>The GitHub download can use Accessibility to read selections in compatible apps and, in some cases, text under the pointer. Optional clipboard fallback can simulate Copy and temporarily use the system clipboard when direct access fails. Direct builds with the beta replacement command attempt to change a selection only when you request it. In-place display draws over the screen without editing the document.</li>
+                    <li>The Mac App Store build does not directly read or replace selections in other apps. Both builds offer OCR. You can revoke permissions in System Settings → Privacy &amp; Security.</li>
                 </ul>
             </div>
 
             <div class="section">
-                <h2>Data Stored Locally on Your Device</h2>
-                <p>The App stores the following information locally on your Mac for functional purposes only:</p>
-
-                <h3>User Preferences</h3>
+                <h2>What providers receive</h2>
                 <ul>
-                    <li><strong>Hotkey Settings:</strong> Your chosen keyboard shortcut for activating translation</li>
-                    <li><strong>Language Preferences:</strong> Selected source and target languages</li>
-                    <li><strong>Feature Settings:</strong> Preferences such as "Play Pronunciation," "Continuous Translation," and "Launch at Login"</li>
+                    <li>System translation, the system voice and installed offline dictionaries process queries on your Mac. On a new installation, sentence translation defaults to Apple on macOS 15 or later and needs the corresponding language packs. On macOS 14, it defaults to Youdao online.</li>
+                    <li>Online dictionaries receive the word. Online translators and custom models receive the text to translate and necessary parameters such as the languages. Online voices receive the text to speak. Automatic pronunciation and continuous lookup may send repeated requests. Parallel translation sends the same passage to multiple services.</li>
+                    <li>Custom models use your configured endpoint. Even a server running on your Mac may forward requests. Check the endpoint and provider terms. Providers receive network information needed to connect and apply their own retention and privacy practices.</li>
+                    <li>Image translation is off by default. When you configure and use Baidu image translation, SnapTra sends the selected image or a crop of the automatically detected line or paragraph to the configured endpoint. The image may include more than text. The display capture used for automatic detection is cropped on your Mac before sending.</li>
                 </ul>
             </div>
 
             <div class="section">
-                <h2>System Permissions</h2>
-                <p>The App requests the following macOS permissions:</p>
-
-                <h3>Screen Recording Permission</h3>
-                <ul>
-                    <li><strong>Purpose:</strong> Required to capture text from your screen for OCR translation</li>
-                    <li><strong>Usage:</strong> Only captures small regions around your cursor when you press the hotkey</li>
-                    <li><strong>Storage:</strong> Captured images are processed in memory and immediately discarded after translation</li>
-                    <li><strong>No Recording:</strong> The App does not record or save your screen. It only performs real-time OCR on the captured text</li>
-                </ul>
-
-                <p><strong>Note:</strong> You can revoke this permission at any time in System Settings > Privacy & Security > Screen Recording.</p>
+                <h2>Limiting online queries</h2>
+                <p>In versions with On-device queries only, enabling it pauses online dictionaries, online translation, all custom models and image uploads. Speech uses the system voice. If a local service cannot handle a query, SnapTra does not switch to an online service. The setting does not prevent updates or dictionary and language downloads. It cannot recall requests already sent.</p>
+                <p>Versions with View Sentence show the excerpt and recipients before sending it to external translators. Compare on demand starts with the first available enabled service. Another service receives text when you select it. Versions with image preview let you cancel or change the area before each upload. Earlier versions may send the region directly, query enabled services in parallel or test latency with sample text when you open settings. Check which controls your installed version provides.</p>
             </div>
 
             <div class="section">
-                <h2>Screen Recording Data</h2>
-                <p>This section provides details about how the App uses screen recording data to comply with App Store review requirements.</p>
-
-                <h3>Features That Use Screen Recording</h3>
+                <h2>What stays on your Mac</h2>
                 <ul>
-                    <li><strong>Instant OCR Translation:</strong> When you press the hotkey, the App captures a small region around the cursor to recognize on-screen text.</li>
-                    <li><strong>Continuous Translation (Optional):</strong> If enabled, the App periodically captures a small region around the cursor while you move the mouse to provide continuous translation.</li>
-                </ul>
-
-                <h3>Data Collected via Screen Recording</h3>
-                <ul>
-                    <li><strong>Captured Screen Image:</strong> A small image of the area around your cursor. This may include on-screen text and nearby UI elements.</li>
-                    <li><strong>Extracted Text:</strong> OCR output derived from the captured image.</li>
-                </ul>
-
-                <h3>Purpose of Collection and Use</h3>
-                <ul>
-                    <li>To recognize on-screen text using OCR.</li>
-                    <li>To translate the recognized text and display results in the floating bubble.</li>
-                </ul>
-
-                <h3>Sharing and Disclosure</h3>
-                <ul>
-                    <li><strong>No Third-Party Sharing:</strong> Screen recording data is not shared with any third parties.</li>
-                    <li><strong>No Server Uploads:</strong> All processing is performed locally on your device.</li>
-                </ul>
-
-                <h3>Storage and Retention</h3>
-                <ul>
-                    <li><strong>In-Memory Only:</strong> Captured images and OCR text are processed in memory.</li>
-                    <li><strong>Immediate Disposal:</strong> Data is discarded immediately after translation is completed.</li>
-                    <li><strong>No Persistent Storage:</strong> No screen recording data is stored on disk or synced to any cloud service.</li>
+                    <li>Preferences include your shortcut, languages, services and custom endpoints. The system Keychain manages model API keys and image service access tokens. Change or clear them in service settings.</li>
+                    <li>Learning records looked-up words, counts, dates, languages, available definitions and review progress on this Mac by default. In Settings → Service → Learning you can stop future recording, inspect, export or clear existing history. When turning off recording, you can keep or clear previous entries.</li>
+                    <li>Where available, favorites are separate from history. You can save a word with recording disabled. A surrounding excerpt is saved with the favorite only when you choose to include it. Clearing history leaves favorites intact. Remove them separately in Favorites.</li>
+                    <li>Screenshots are not saved as learning history. Manual and automatic copies go to the system clipboard. You choose where exports are saved. Clearing history does not remove exported files.</li>
                 </ul>
             </div>
 
             <div class="section">
-                <h2>How Translation Works</h2>
-                <p>All translation processing happens <strong>locally on your device</strong>:</p>
-                <ol>
-                    <li>When you press the hotkey and hover over text, the App captures a small region around your cursor</li>
-                    <li>Apple's Vision framework (built into macOS) performs OCR to extract text from the image</li>
-                    <li>Apple's Translation framework (built into macOS 15+) translates the text</li>
-                    <li>The translated text is displayed in a floating bubble</li>
-                    <li>All captured images and text are immediately discarded after display</li>
-                </ol>
-
-                <p><strong>No data is sent to external servers.</strong> All processing uses Apple's built-in, on-device frameworks.</p>
+                <h2>Other connections</h2>
+                <p>Dictionary downloads, system language packs and update checks in the direct download can connect to their respective services. Latency tests use fixed sample text. In builds with manual latency testing, these requests start only when you run a test.</p>
             </div>
 
             <div class="section">
-                <h2>Third-Party Services</h2>
-                <p>The App does not use any third-party services, analytics tools, or advertising networks.</p>
-            </div>
-
-            <div class="section">
-                <h2>Data Security</h2>
+                <h2>Updates and contact</h2>
+                <p>We update this page as features change. Remove private text, credentials and identifying details from screenshots or configuration before reporting a problem.</p>
                 <ul>
-                    <li>All data stored by the App is kept locally on your device</li>
-                    <li>The App uses macOS sandboxing for additional security</li>
-                    <li>No network connections are made for translation or data collection purposes</li>
-                    <li>Your data is protected by your Mac's built-in security features</li>
-                </ul>
-            </div>
-
-            <div class="section">
-                <h2>Children's Privacy</h2>
-                <p>The App does not knowingly collect information from children. Since we do not collect any personal information, the App is safe for users of all ages.</p>
-            </div>
-
-            <div class="section">
-                <h2>Your Rights</h2>
-                <p>Since the App does not collect or store personal information on our servers:</p>
-                <ul>
-                    <li><strong>Data Access:</strong> All your data is stored locally on your device and accessible only to you</li>
-                    <li><strong>Data Deletion:</strong> You can delete all App data by uninstalling the App or resetting your preferences in the App settings</li>
-                    <li><strong>Data Portability:</strong> Not applicable as no data is collected by us</li>
-                </ul>
-            </div>
-
-            <div class="section">
-                <h2>Changes to This Privacy Policy</h2>
-                <p>We may update this Privacy Policy from time to time. Any changes will be posted on this page with an updated "Last Updated" date. Continued use of the App after changes indicates acceptance of the updated policy.</p>
-            </div>
-
-            <div class="section">
-                <h2>Open Source</h2>
-                <p>SnapTra Translator's documentation and website are open source. You can review our code and verify our privacy practices at:</p>
-                <p><a href="https://github.com/yelog/SnapTraTranslator" target="_blank">https://github.com/yelog/SnapTraTranslator</a></p>
-            </div>
-
-            <div class="section">
-                <h2>Contact Us</h2>
-                <p>If you have any questions about this Privacy Policy or the App's data practices, please contact us:</p>
-                <ul>
-                    <li><strong>GitHub Issues:</strong> <a href="https://github.com/yelog/SnapTraTranslator/issues" target="_blank">Report an issue</a></li>
-                    <li><strong>GitHub Discussions:</strong> <a href="https://github.com/yelog/SnapTraTranslator/discussions" target="_blank">Start a discussion</a></li>
+                    <li><strong>GitHub Issues</strong> · <a href="https://github.com/yelog/SnapTraTranslator/issues" target="_blank">Report an issue</a></li>
+                    <li><strong>GitHub Discussions</strong> · <a href="https://github.com/yelog/SnapTraTranslator/discussions" target="_blank">Start a discussion</a></li>
                 </ul>
             </div>
         </div>
 
         <footer>
             <p>&copy; 2026 SnapTra Translator. All rights reserved.</p>
-            <p><a href="index.html">Back to Home</a> | <a href="https://snaptra.yelog.org">Website</a></p>
+            <p><a href="index.html">Back to Home</a> | <a href="privacy-zh.html" lang="zh-Hans">简体中文</a></p>
         </footer>
     </div>
 </body>

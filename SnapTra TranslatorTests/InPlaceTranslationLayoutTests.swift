@@ -1,3 +1,4 @@
+import SwiftData
 import XCTest
 @testable import SnapTra_Translator
 
@@ -195,5 +196,152 @@ private extension NSColor {
     var relativeTestLuminance: CGFloat {
         let color = usingColorSpace(.deviceRGB) ?? self
         return 0.2126 * color.redComponent + 0.7152 * color.greenComponent + 0.0722 * color.blueComponent
+    }
+}
+
+@MainActor
+final class SentenceTranslationResultTests: XCTestCase {
+    private func pending(native: Bool = true) -> ParagraphOverlayContent {
+        ParagraphOverlayContent(
+            originalText: "The hotel will not charge you.",
+            translationState: .loading,
+            showsNativeTranslation: native,
+            serviceResults: [.init(sourceType: .omlx, modelName: nil, state: .loading)],
+            sourceLanguageIdentifier: "en",
+            selectedTargetLanguageIdentifier: "zh-Hans"
+        )
+    }
+
+    func testInPlaceWaitsForTheWholeSentenceAndIgnoresLateFragments() {
+        var content = pending(native: false)
+        XCTAssertEqual(content.applyInPlaceResult(.ready("酒店"), from: .omlx, isComplete: false), .loading)
+        XCTAssertNil(content.primarySourceType)
+        let complete = TranslationResultState.ready("酒店不会向您收费。")
+        XCTAssertEqual(content.applyInPlaceResult(complete, from: .omlx, isComplete: true), complete)
+        XCTAssertEqual(content.applyInPlaceResult(.ready("酒店"), from: .omlx, isComplete: false), complete)
+    }
+
+    func testInPlaceDisplaysTheFirstCompleteTranslationAcrossSources() {
+        for first in [SentenceTranslationSource.SourceType.native, .omlx] {
+            var content = pending()
+            let second: SentenceTranslationSource.SourceType = first == .native ? .omlx : .native
+            XCTAssertEqual(content.applyInPlaceResult(.ready("酒店"), from: .omlx, isComplete: false), .loading)
+            XCTAssertEqual(content.applyInPlaceResult(.ready("First"), from: first, isComplete: true), .ready("First"))
+            XCTAssertEqual(content.applyInPlaceResult(.ready("Second"), from: second, isComplete: true), .ready("First"))
+        }
+    }
+
+    func testInPlaceCanRecoverAfterOneFailureAndStopsWhenEveryServiceFails() {
+        var content = pending()
+        XCTAssertEqual(content.applyInPlaceResult(.failed("Timeout"), from: .native, isComplete: true), .loading)
+        XCTAssertEqual(content.applyInPlaceResult(.failed("Timeout"), from: .native, isComplete: true), .loading)
+        var recovered = content
+        XCTAssertEqual(recovered.applyInPlaceResult(.ready("Done"), from: .omlx, isComplete: true), .ready("Done"))
+        XCTAssertEqual(content.applyInPlaceResult(.failed("Offline"), from: .omlx, isComplete: true), .failed("Offline"))
+        XCTAssertTrue(content.requestedResults.allSatisfy(\.hasFailed))
+        var single = pending(native: false)
+        XCTAssertEqual(single.applyInPlaceResult(.failed("Offline"), from: .omlx, isComplete: true), .failed("Offline"))
+        var blank = pending(native: false)
+        if case .failed = blank.applyInPlaceResult(.ready("  "), from: .omlx, isComplete: true) {
+            XCTAssertNil(blank.primarySourceType)
+        } else {
+            XCTFail("Whitespace is not a usable translation")
+        }
+    }
+
+    func testFirstReadableSourceStaysSelectedUntilTheReaderSwitches() {
+        var content = pending()
+        func reading() -> ParagraphReadingSources {
+            ParagraphReadingSources(content: content, priority: [.native, .omlx])
+        }
+        content.applyTranslationResult(.ready("酒店"), from: .omlx, isComplete: false)
+        content.selectPrimaryTranslation(.native)
+        XCTAssertEqual(reading().primary.readableText, "酒店")
+        content.applyTranslationResult(.ready("系统译文"), from: .native, isComplete: true)
+        XCTAssertEqual(reading().primary.sourceType, .omlx)
+        XCTAssertEqual(reading().visibleResults(expanded: true).first?.sourceType, .omlx)
+        content.applyTranslationResult(.ready("酒店不会向您收费。"), from: .omlx, isComplete: true)
+        XCTAssertEqual(reading().primary.readableText, "酒店不会向您收费。")
+        content.selectPrimaryTranslation(.native)
+        XCTAssertEqual(reading().primary.readableText, "系统译文")
+        XCTAssertEqual(reading().visibleResults(expanded: false).map(\.sourceType), [.native])
+        content.applyTranslationResult(.ready("Late fragment"), from: .omlx, isComplete: false)
+        XCTAssertEqual(reading().primary.sourceType, .native)
+        XCTAssertEqual(content.replacementText(for: .omlx), "酒店不会向您收费。")
+    }
+
+    func testInterruptedStreamFallsBackOnlyToAnAlreadyRequestedResult() {
+        var content = pending()
+        content.applyTranslationResult(.ready("Partial"), from: .omlx, isComplete: false)
+        content.applyTranslationResult(.ready("Alternative"), from: .native, isComplete: true)
+        content.applyTranslationResult(.failed("Timed out"), from: .omlx, isComplete: true)
+        XCTAssertEqual(content.primarySourceType, .native)
+        XCTAssertNil(content.replacementText(for: .omlx))
+        XCTAssertEqual(content.replacementText(for: .native), "Alternative")
+    }
+
+    func testReplacementRejectsPartialHiddenStaleAndEditedResults() {
+        var content = pending()
+        content.applyTranslationResult(.ready("Incomplete"), from: .omlx, isComplete: false)
+        XCTAssertNil(content.replacementText(for: .omlx))
+        content.applyTranslationResult(.ready("Completed"), from: .omlx, isComplete: true)
+        XCTAssertEqual(content.replacementText(for: .omlx), "Completed")
+        content.translationState = .ready("Stale")
+        content.isRetranslating = true
+        XCTAssertNil(content.replacementText(for: .native))
+        content.showsNativeTranslation = false
+        content.isRetranslating = false
+        XCTAssertNil(content.replacementText(for: .native))
+        content.isManualInputFallback = true
+        XCTAssertNil(content.replacementText(for: .omlx))
+    }
+
+    func testComparisonRequiresAConfirmedUneditedSentence() {
+        var content = pending(native: false)
+        let available: [SentenceTranslationSource] = [
+            .init(id: UUID(), type: .native, isEnabled: true),
+            .init(id: UUID(), type: .bing, isEnabled: false),
+            .init(id: UUID(), type: .omlx, isEnabled: true),
+        ]
+        XCTAssertEqual(content.unrequestedSources(in: available).map(\.type), [.native])
+        content.contextRecipients = ["Recipient"]
+        XCTAssertTrue(content.unrequestedSources(in: available).isEmpty)
+        content.contextRecipients = []
+        content.isManualTextEntry = true
+        XCTAssertFalse(content.canRequestComparison)
+        content.isManualTextEntry = false
+        content.sourceLanguageIdentifier = nil
+        XCTAssertFalse(content.canRequestComparison)
+    }
+
+    func testManualLookupHandlesNoSourcesAndRejectsDuplicateOrStaleComparisonRequests() throws {
+        let suite = "SentenceTranslationResultTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults, loginItemStatus: false)
+        settings.continuousTranslation = false
+        settings.learningEnabled = false
+        settings.sentenceTranslationSources = []
+        let container = try ModelContainer(for: WordRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let model = AppModel(settings: settings, modelContext: container.mainContext)
+        defer { model.dismissOverlay() }
+        model.overlayState = .paragraphResult(ParagraphOverlayContent(
+            originalText: "Same language",
+            translationState: .ready("Old text"),
+            sourceLanguageIdentifier: "en",
+            selectedTargetLanguageIdentifier: "en"
+        ))
+        model.submitParagraphOriginalText()
+        let id = try XCTUnwrap(model.activeLookupID)
+        guard case .paragraphResult(let content) = model.overlayState,
+              case .failed = content.translationState else { return XCTFail("Missing service should end loading") }
+        XCTAssertNil(content.replacementText(for: .native))
+        let system = SentenceTranslationSource(id: UUID(), type: .native, isEnabled: true)
+        settings.sentenceTranslationSources = [system]
+        let destination = settings.sentenceDestination(.native)
+        XCTAssertFalse(model.requestSentenceComparison(system, destination: destination, lookupID: UUID()))
+        XCTAssertFalse(model.requestSentenceComparison(system, destination: "Changed", lookupID: id))
+        XCTAssertTrue(model.requestSentenceComparison(system, destination: destination, lookupID: id))
+        XCTAssertFalse(model.requestSentenceComparison(system, destination: destination, lookupID: id))
     }
 }

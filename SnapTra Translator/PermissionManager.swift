@@ -11,6 +11,8 @@ struct PermissionStatus: Equatable {
 
 @MainActor
 final class PermissionManager: ObservableObject {
+    private var requestedScreenRecording = false
+
     @Published private(set) var status: PermissionStatus = PermissionStatus(
         screenRecording: false,
         accessibility: false
@@ -23,13 +25,17 @@ final class PermissionManager: ObservableObject {
     func refreshStatusAsync() async {
         let screenRecordingAllowed = await screenRecordingStatus()
         let accessibilityAllowed = accessibilityStatus()
-        status = PermissionStatus(
+        let refreshed = PermissionStatus(
             screenRecording: screenRecordingAllowed,
             accessibility: accessibilityAllowed
         )
+        if status != refreshed {
+            status = refreshed
+        }
     }
 
     func requestScreenRecording() {
+        requestedScreenRecording = true
         CGRequestScreenCaptureAccess()
     }
 
@@ -80,6 +86,9 @@ final class PermissionManager: ObservableObject {
         if CGPreflightScreenCaptureAccess() {
             return true
         }
+        // A ScreenCaptureKit probe can show an authorization prompt. Only use
+        // this fallback after the user has explicitly chosen screen lookup.
+        guard requestedScreenRecording else { return false }
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let display = content.displays.first else {

@@ -15,7 +15,11 @@ struct OverlayView: View {
     @State private var isParagraphLanguageDirectionHovered = false
     @State private var isParagraphOriginalEditorExpanded = false
     @State private var comparisonUsesCustomHeight = false
-    private var showsAllParagraphTranslations: Bool { model.settings.showsAllSentenceTranslations }
+    @State private var expandedComparisonLookupID: UUID?
+    private var showsAllParagraphTranslations: Bool {
+        model.settings.showsAllSentenceTranslations
+            || (expandedComparisonLookupID != nil && expandedComparisonLookupID == model.activeLookupID)
+    }
     private let wordOverlayWidth: CGFloat = 380
     private let compactSectionMinHeight: CGFloat = 28
     private let paragraphTextHorizontalPadding: CGFloat = 16
@@ -62,12 +66,17 @@ struct OverlayView: View {
     private var paragraphOverlayTargetWidth: CGFloat {
         let preferredWidth = model.settings.sentencePopupSize?.width
         guard case .paragraphResult(let content) = displayedState else { return preferredWidth ?? 260 }
-        if content.isManualTextEntry { return max(300, preferredWidth ?? 380) }
+        if content.isManualTextEntry || content.pendingImage != nil { return max(340, preferredWidth ?? 380) }
 
         let priority = model.settings.sentenceTranslationSources.map(\.type)
         let sources = ParagraphReadingSources(content: content, priority: priority)
         let headerFont = NSFont.systemFont(ofSize: 11, weight: .medium)
         var toolbarWidth: CGFloat = 120
+        if content.contextWord != nil {
+            toolbarWidth += 24
+        } else if !(content.originalText ?? "").isEmpty && !content.isManualInputFallback {
+            toolbarWidth += 24
+        }
         if hasParagraphLanguageDirection(content),
            let source = content.sourceLanguageIdentifier, let target = content.selectedTargetLanguageIdentifier {
             for language in [source, target] {
@@ -76,13 +85,18 @@ struct OverlayView: View {
             }
             toolbarWidth += 30
         }
-        if content.hasMultipleTranslationSources {
+        if content.hasMultipleTranslationSources || content.canRequestComparison {
             let longestName = sources.results.map {
                 (paragraphSourceShortName($0.sourceType) as NSString).size(withAttributes: [.font: headerFont]).width
             }.max() ?? 0
-            toolbarWidth += longestName + 22
+            toolbarWidth += longestName + (content.hasMultipleTranslationSources ? 38 : 4)
+        }
+        if model.activeLookupID != nil,
+           !content.unrequestedSources(in: model.settings.availableSentenceSources).isEmpty {
+            toolbarWidth += (L("Compare") as NSString).size(withAttributes: [.font: headerFont]).width + 18
         }
 
+        if content.contextWord != nil { toolbarWidth = max(toolbarWidth, 340) }
         if let preferredWidth { return max(ceil(toolbarWidth), preferredWidth) }
 
         // Providers that stream can publish on every token. Use the original
@@ -394,6 +408,26 @@ struct OverlayView: View {
     @ViewBuilder
     private func wordDefinitions(content: OverlayContent) -> some View {
         primaryTranslationSection(content: content)
+        if showsWordOverlayControls {
+            HStack(spacing: 10) {
+                if !isParagraphWordPanel {
+                    Button {
+                        model.showWordContext()
+                    } label: {
+                        Label(content.readingContext == nil ? L("Select Area") : L("View Sentence"),
+                              systemImage: content.readingContext == nil ? "rectangle.dashed" : "text.alignleft")
+                            .font(.callout.weight(.medium))
+                    }
+                    .buttonStyle(.link)
+                    .disabled(content.readingContext != nil && !content.canViewSentence)
+                    .accessibilityIdentifier("showWordContext")
+                }
+                Spacer()
+                WordFavoriteButton(service: model.learningService, content: content, example: content.readingContext?.text)
+            }
+            .padding(.horizontal, wordHeaderHorizontalPadding)
+            .padding(.bottom, 10)
+        }
         if !content.visibleDictionarySections.isEmpty {
             dictionarySectionsView(sections: content.visibleDictionarySections)
         }
@@ -417,7 +451,9 @@ struct OverlayView: View {
 
     @ViewBuilder
     private func paragraphResultView(content: ParagraphOverlayContent) -> some View {
-        if content.isManualTextEntry {
+        if let pending = content.pendingImage {
+            ImageTranslationPreview(pending: pending)
+        } else if content.isManualTextEntry {
             manualTextEntryView(content: content)
         } else {
             paragraphTranslationResultView(content: content)
@@ -431,7 +467,8 @@ struct OverlayView: View {
             hidesOriginalTextSetting: model.settings.hideOriginalTextInSentenceOverlay,
             isOriginalEditorExpanded: isParagraphOriginalEditorExpanded,
             isManualInputFallback: content.isManualInputFallback,
-            hasTranslationOutput: content.showsNativeTranslation || !content.serviceResults.isEmpty
+            hasTranslationOutput: content.showsNativeTranslation || !content.serviceResults.isEmpty,
+            reviewsOriginal: content.showsOriginalForReview
         )
     }
 
@@ -465,27 +502,36 @@ struct OverlayView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         if originalVisibility.showsOriginalTextRegion {
                             paragraphOriginalSection(
+                                content: content,
                                 text: originalText,
                                 usesEditableOriginalText: originalVisibility.usesEditableOriginalText
                             )
                         }
 
-                        VStack(alignment: .leading, spacing: 12) {
-                            ForEach(sources.visibleResults(expanded: comparesSources)) { result in
-                                paragraphReadingResult(
-                                    result,
-                                    showsSourceHeader: comparesSources,
-                                    isStale: result.sourceType == .native && content.isRetranslating
-                                )
+                        if !content.contextRecipients.isEmpty {
+                            if !originalVisibility.usesEditableOriginalText {
+                                contextTranslationPrompt(content)
                             }
-                        }
-                        .padding(.horizontal, paragraphTextHorizontalPadding)
-                        .padding(.top, originalVisibility.showsOriginalTextRegion ? 0 : 2)
+                        } else if !content.isEditingUntranslatedText {
+                            VStack(alignment: .leading, spacing: 12) {
+                                ForEach(sources.visibleResults(expanded: comparesSources)) { result in
+                                    paragraphReadingResult(
+                                        result,
+                                        content: content,
+                                        isPrimary: sources.primary.sourceType == result.sourceType,
+                                        showsSourceHeader: comparesSources,
+                                        isStale: result.sourceType == .native && content.isRetranslating
+                                    )
+                                }
+                            }
+                            .padding(.horizontal, paragraphTextHorizontalPadding)
+                            .padding(.top, originalVisibility.showsOriginalTextRegion ? 0 : 2)
 
-                        if showsPendingTranslations && (comparesSources || sources.primary.readableText == nil || content.isRetranslating) {
-                            paragraphWaitingIndicator
-                        } else if !hasTranslationOutputOrFailure {
-                            paragraphNoTranslationResultView
+                            if showsPendingTranslations && (comparesSources || sources.primary.readableText == nil || content.isRetranslating) {
+                                paragraphWaitingIndicator
+                            } else if !hasTranslationOutputOrFailure {
+                                paragraphNoTranslationResultView
+                            }
                         }
 
                         if model.isWaitingForSelectedTextReplacementModifiers {
@@ -518,14 +564,45 @@ struct OverlayView: View {
         }
     }
 
+    private func contextTranslationPrompt(_ content: ParagraphOverlayContent) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L("Sends text to %@", content.contextRecipients.joined(separator: ", ")))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(L("Translate This Sentence")) { model.confirmContextTranslation(content) }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, paragraphTextHorizontalPadding)
+        .padding(.bottom, 6)
+    }
+
     private func manualTextEntryView(content: ParagraphOverlayContent) -> some View {
         let originalText = content.originalText ?? ""
         let hasOriginalText = !originalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         return VStack(alignment: .leading, spacing: 0) {
-            manualTextEntryTopBar(showsDetectionStatus: !hasOriginalText)
+            manualTextEntryTopBar(
+                message: hasOriginalText ? nil : content.entryReason.message,
+                canReturnToWord: content.contextWord != nil
+            )
 
             ParagraphReadingViewport {
+                if !hasOriginalText {
+                    if content.entryReason == .permission {
+                        Button(L("Check Screen Recording")) { model.permissions.requestAndOpenScreenRecording() }
+                            .buttonStyle(.link)
+                            .padding(.horizontal, paragraphTextHorizontalPadding)
+                            .padding(.bottom, 8)
+                    } else if content.contextWord == nil,
+                              content.entryReason == .captureFailed || content.entryReason == .recognitionFailed {
+                        Button(L("Retry")) { model.retryWordLookup() }
+                            .buttonStyle(.link)
+                            .padding(.horizontal, paragraphTextHorizontalPadding)
+                            .padding(.bottom, 8)
+                    }
+                }
                 manualTextEntryBody(originalText: originalText, hasOriginalText: hasOriginalText)
             }
         }
@@ -567,11 +644,16 @@ struct OverlayView: View {
         .padding(.horizontal, paragraphTextHorizontalPadding)
     }
 
-    private func manualTextEntryTopBar(showsDetectionStatus: Bool) -> some View {
+    private func manualTextEntryTopBar(message: String?, canReturnToWord: Bool) -> some View {
         ZStack(alignment: .leading) {
             paragraphHeaderDragArea()
 
             HStack(spacing: 10) {
+                if canReturnToWord {
+                    paragraphOverlayControlButton(systemImage: "chevron.left", helpText: L("Back to Word")) {
+                        model.returnToWord()
+                    }
+                }
                 HStack(spacing: 7) {
                     Image(systemName: "text.cursor")
                         .font(.system(size: 11, weight: .medium))
@@ -587,8 +669,9 @@ struct OverlayView: View {
 
                 Spacer(minLength: 0)
 
-                if showsDetectionStatus {
-                    Text(L("No text detected"))
+                if let message {
+                    Text(message)
+                        .help(message)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -715,24 +798,43 @@ struct OverlayView: View {
 
     @ViewBuilder
     private func paragraphOriginalSection(
+        content: ParagraphOverlayContent,
         text: String,
         usesEditableOriginalText: Bool
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(paragraphOriginalSectionTitle)
+                Text(content.contextWord?.readingContext?.text == text && content.contextWord?.readingContext?.isFragment == true
+                     ? L("Fragment") : paragraphOriginalSectionTitle)
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(.tertiary)
 
                 if !text.isEmpty {
-                    CopyButton(text: text)
+                    CopyButton(text: text, title: L("Copy Original Text"))
+                }
+
+                if !usesEditableOriginalText, let word = content.contextWord, word.readingContext?.text == text {
+                    FavoriteExcerptButton(favorites: model.learningService.favorites, word: word, excerpt: text)
                 }
 
                 Spacer(minLength: 0)
+                if !text.isEmpty && !usesEditableOriginalText {
+                    Button(L("Edit")) { model.editReviewedOriginal() }
+                        .buttonStyle(.link)
+                        .disabled(model.selectedTextReplacementOperationID != nil)
+                } else if usesEditableOriginalText && !text.isEmpty {
+                    Button(L("Retranslate")) { model.submitParagraphOriginalText() }
+                        .buttonStyle(.link)
+                }
+                Button(L("Reselect Region")) { model.beginManualParagraphRegionSelection() }
+                    .buttonStyle(.link)
             }
+            .font(.caption)
+            .lineLimit(1)
 
             paragraphOriginalTextView(
                 text: text,
+                context: content.contextWord?.readingContext,
                 usesEditableOriginalText: usesEditableOriginalText
             )
         }
@@ -744,6 +846,7 @@ struct OverlayView: View {
     @ViewBuilder
     private func paragraphOriginalTextView(
         text: String,
+        context: WordReadingContext?,
         usesEditableOriginalText: Bool
     ) -> some View {
         if usesEditableOriginalText {
@@ -753,6 +856,7 @@ struct OverlayView: View {
                 paragraphTextContent(
                     text: text,
                     textColor: .secondaryLabelColor,
+                    highlight: context?.text == text ? context?.hit : nil,
                     onWordDoubleClick: paragraphWordLookup(from: .original)
                 )
             }
@@ -788,6 +892,8 @@ struct OverlayView: View {
     @ViewBuilder
     private func paragraphReadingResult(
         _ result: ServiceTranslationResult,
+        content: ParagraphOverlayContent,
+        isPrimary: Bool,
         showsSourceHeader: Bool,
         isStale: Bool
     ) -> some View {
@@ -796,6 +902,7 @@ struct OverlayView: View {
                 if showsSourceHeader {
                     paragraphMultiSourceHeader(
                         sourceType: result.sourceType,
+                        isPrimary: isPrimary,
                         copyText: result.readableText,
                         detailsResult: result
                     )
@@ -809,6 +916,19 @@ struct OverlayView: View {
                     )
                 case .failed(let message):
                     paragraphErrorContent(message: L(message))
+                    if content.canRequestComparison, let lookupID = model.activeLookupID,
+                       let source = model.settings.availableSentenceSources.first(where: {
+                           $0.isEnabled && $0.type == result.sourceType
+                       }) {
+                        let destination = model.settings.sentenceDestination(source.type)
+                        Button {
+                            model.requestSentenceComparison(source, destination: destination, lookupID: lookupID)
+                        } label: {
+                            Label(L("Retry"), systemImage: "arrow.clockwise")
+                        }
+                        .controlSize(.small)
+                        .help(requestDescription(source, destination: destination))
+                    }
                 case .loading:
                     EmptyView()
                 }
@@ -818,6 +938,7 @@ struct OverlayView: View {
 
     private func paragraphMultiSourceHeader(
         sourceType: SentenceTranslationSource.SourceType,
+        isPrimary: Bool,
         copyText: String?,
         detailsResult: ServiceTranslationResult?
     ) -> some View {
@@ -831,6 +952,20 @@ struct OverlayView: View {
             Spacer(minLength: 8)
 
             if let copyText, !copyText.isEmpty {
+                if isPrimary {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel(L("Primary translation"))
+                } else {
+                    Button(L("Make primary")) {
+                        model.selectPrimarySentenceTranslation(sourceType)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityLabel(L("Use %@ as primary", paragraphSourceShortName(sourceType)))
+                }
                 CopyButton(text: copyText, usesSubtleHeaderStyle: true)
 
                 if model.showsSelectedTextReplacement(using: sourceType) {
@@ -1015,22 +1150,46 @@ struct OverlayView: View {
             paragraphHeaderDragArea()
 
             HStack(spacing: 4) {
+                if content.contextWord != nil {
+                    paragraphOverlayControlButton(systemImage: "chevron.left", helpText: L("Back to Word")) {
+                        model.returnToWord()
+                    }
+                }
                 if hasParagraphLanguageDirection(content) {
                     paragraphLanguageDirectionButton(content: content)
+                }
+                if !originalText.isEmpty, content.contextWord == nil, !content.isManualInputFallback,
+                   model.settings.hideOriginalTextInSentenceOverlay {
+                    paragraphOverlayControlButton(
+                        systemImage: content.showsOriginalForReview ? "eye.slash" : "eye",
+                        helpText: content.showsOriginalForReview ? L("Hide Original Text") : L("Review Original")
+                    ) { model.toggleOriginalReview() }
+                    .disabled(model.selectedTextReplacementOperationID != nil)
+                    .accessibilityIdentifier("reviewOriginal")
                 }
 
                 Spacer(minLength: 8)
 
+                paragraphComparisonMenu(content: content)
+
                 if let comparisonSource {
                     let action = showsAllParagraphTranslations ? L("Show primary translation") : L("Show all translations")
+                    let others = content.requestedResults.filter {
+                        $0.sourceType != comparisonSource && $0.readableText != nil
+                    }.count
                     Button {
                         comparisonUsesCustomHeight = false
-                        model.settings.showsAllSentenceTranslations.toggle()
+                        model.settings.showsAllSentenceTranslations = !showsAllParagraphTranslations
+                        expandedComparisonLookupID = nil
                     } label: {
                         HStack(spacing: 3) {
                             Text(paragraphSourceShortName(comparisonSource))
                                 .font(.system(size: 11, weight: .medium))
                                 .lineLimit(1)
+                            if others > 0 && !showsAllParagraphTranslations {
+                                Text("+\(others)")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
                             Image(systemName: showsAllParagraphTranslations ? "chevron.up" : "chevron.down")
                                 .font(.system(size: 9, weight: .semibold))
                         }
@@ -1040,10 +1199,16 @@ struct OverlayView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(action)
+                    .help(others > 0 ? L("%d other translations", others) : action)
                     .accessibilityLabel(Text(action))
                     .accessibilityValue(Text(paragraphSourceShortName(comparisonSource)))
                     .accessibilityIdentifier("sentenceTranslationComparison")
+                } else if content.canRequestComparison, let source = content.requestedResults.first {
+                    Text(paragraphSourceShortName(source.sourceType))
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .foregroundStyle(.secondary)
+                        .help(model.settings.sentenceDestination(source.sourceType))
                 }
 
                 if let copyText = primary?.readableText {
@@ -1051,6 +1216,7 @@ struct OverlayView: View {
                 }
 
                 paragraphMoreMenu(
+                    content: content,
                     originalVisibility: originalVisibility,
                     originalText: originalText,
                     singleSourceResult: primary,
@@ -1067,8 +1233,38 @@ struct OverlayView: View {
         .padding(.bottom, 6)
     }
 
+    private func requestDescription(_ source: SentenceTranslationSource, destination: String) -> String {
+        source.isNative ? L("System · %@", destination) : L("Send text to %@", destination)
+    }
+
+    @ViewBuilder
+    private func paragraphComparisonMenu(content: ParagraphOverlayContent) -> some View {
+        let sources = content.unrequestedSources(in: model.settings.availableSentenceSources)
+        if let lookupID = model.activeLookupID, !sources.isEmpty {
+            Menu {
+                ForEach(sources) { source in
+                    let destination = model.settings.sentenceDestination(source.type)
+                    Button(requestDescription(source, destination: destination)) {
+                        if model.requestSentenceComparison(source, destination: destination, lookupID: lookupID) {
+                            expandedComparisonLookupID = lookupID
+                            comparisonUsesCustomHeight = false
+                        }
+                    }
+                }
+            } label: {
+                Text(L("Compare"))
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .disabled(model.selectedTextReplacementOperationID != nil)
+            .accessibilityIdentifier("requestSentenceComparison")
+        }
+    }
+
     @ViewBuilder
     private func paragraphMoreMenu(
+        content: ParagraphOverlayContent,
         originalVisibility: ParagraphOriginalVisibilityPolicy.Decision,
         originalText: String,
         singleSourceResult: ServiceTranslationResult?,
@@ -1078,6 +1274,8 @@ struct OverlayView: View {
         let showsOriginalEditorToggle = originalVisibility.showsOriginalEditorToggle
         let showsRegionSelection = isParagraphOverlayMode
         let hasOriginalText = !originalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let readAloudTitle = content.contextWord == nil
+            ? L("Read Aloud") : "\(L("Read Aloud")) · \(L("On this Mac"))"
         let showsReplaceSelectedText = replacementSourceType.map {
             model.showsSelectedTextReplacement(using: $0)
         } ?? false
@@ -1090,11 +1288,13 @@ struct OverlayView: View {
             Button {
                 model.playOverlayPronunciation(kind: .sentence)
             } label: {
-                Label(L("Read Aloud"), systemImage: "speaker.wave.2")
+                Label(readAloudTitle, systemImage: "speaker.wave.2")
             }
-            .disabled(!hasOriginalText)
+            .disabled(!hasOriginalText || !content.contextRecipients.isEmpty)
 
-            Toggle(L("Auto Read Aloud"), isOn: autoReadAloudBinding)
+            if content.contextWord == nil {
+                Toggle(L("Auto Read Aloud"), isOn: autoReadAloudBinding)
+            }
 
             Divider()
 
@@ -1329,6 +1529,7 @@ struct OverlayView: View {
     private func paragraphTextContent(
         text: String,
         textColor: NSColor,
+        highlight: NSRange? = nil,
         onWordDoubleClick: ((String, CGPoint) -> Void)?
     ) -> some View {
         SelectableTextView(
@@ -1336,6 +1537,7 @@ struct OverlayView: View {
             font: paragraphBodyFont,
             textColor: textColor,
             preferredLineHeight: paragraphBodyLineHeight,
+            highlight: highlight,
             onWordDoubleClick: onWordDoubleClick
         )
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1422,7 +1624,7 @@ struct OverlayView: View {
         .accessibilityLabel(Text(helpText))
     }
 
-    private func pronunciationControl(kind: OverlayPronunciationKind, hasText: Bool) -> some View {
+    private func pronunciationControl(kind: OverlayPronunciationKind, hasText: Bool, compact: Bool) -> some View {
         let isAutoPlayEnabled = kind == .word
             ? model.settings.playWordPronunciation
             : model.settings.playSentencePronunciation
@@ -1460,26 +1662,48 @@ struct OverlayView: View {
 
             Divider().frame(height: 14)
 
-            Button {
-                if kind == .word {
-                    model.settings.playWordPronunciation.toggle()
-                } else {
-                    model.settings.playSentencePronunciation.toggle()
+            let autoPlay = Binding(
+                get: { kind == .word ? model.settings.playWordPronunciation : model.settings.playSentencePronunciation },
+                set: { enabled in
+                    if kind == .word {
+                        model.settings.playWordPronunciation = enabled
+                    } else {
+                        model.settings.playSentencePronunciation = enabled
+                    }
                 }
-            } label: {
-                HStack(spacing: 3) {
-                    Text(L("Auto"))
-                        .font(.system(size: 9, weight: .medium, design: .rounded))
-                    Image(systemName: isAutoPlayEnabled ? "circle.fill" : "circle")
-                        .font(.system(size: 8, weight: .semibold))
+            )
+            if compact {
+                Menu {
+                    Toggle(L("Auto Read Aloud"), isOn: autoPlay)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 18, height: 22)
                 }
-                .foregroundStyle(isAutoPlayEnabled ? Color.accentColor : .secondary)
-                .frame(width: 42, height: 22)
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(L("Auto Read Aloud"))
+                .accessibilityLabel(Text(L("Auto Read Aloud")))
+                .accessibilityValue(Text(isAutoPlayEnabled ? L("On") : L("Off")))
+            } else {
+                Button {
+                    autoPlay.wrappedValue.toggle()
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(L("Auto"))
+                            .font(.system(size: 9, weight: .medium, design: .rounded))
+                        Image(systemName: isAutoPlayEnabled ? "circle.fill" : "circle")
+                            .font(.system(size: 8, weight: .semibold))
+                    }
+                    .foregroundStyle(isAutoPlayEnabled ? Color.accentColor : .secondary)
+                    .frame(width: 42, height: 22)
+                }
+                .buttonStyle(.plain)
+                .help(isAutoPlayEnabled ? L("Pronunciation: On") : L("Pronunciation: Off"))
+                .accessibilityLabel(Text(isAutoPlayEnabled ? L("Pronunciation: On") : L("Pronunciation: Off")))
+                .accessibilityValue(Text(isAutoPlayEnabled ? L("On") : L("Off")))
             }
-            .buttonStyle(.plain)
-            .help(isAutoPlayEnabled ? L("Pronunciation: On") : L("Pronunciation: Off"))
-            .accessibilityLabel(Text(isAutoPlayEnabled ? L("Pronunciation: On") : L("Pronunciation: Off")))
-            .accessibilityValue(Text(isAutoPlayEnabled ? L("On") : L("Off")))
         }
         .padding(.horizontal, 3)
         .background(
@@ -1633,18 +1857,21 @@ struct OverlayView: View {
             panelWidth: overlayWidth,
             horizontalPadding: wordHeaderHorizontalPadding,
             controlGroupWidth: showsWordOverlayControls ? wordHeaderControlGroupWidth : 0,
-            gapBetweenIdentityAndControls: showsWordOverlayControls ? wordHeaderControlGap : 0
+            gapBetweenIdentityAndControls: showsWordOverlayControls ? wordHeaderControlGap : 0,
+            word: content.word,
+            phonetic: content.phonetic
         )
 
-        HStack(alignment: .top, spacing: showsWordOverlayControls ? wordHeaderControlGap : 0) {
+        let layout = metrics.stacksControls
+            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 6))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: wordHeaderControlGap))
+        layout {
             wordIdentityGroup(content: content, metrics: metrics)
-                .frame(maxWidth: metrics.identityGroupMaxWidth, alignment: .leading)
-
-            Spacer(minLength: 0)
+                .frame(width: metrics.identityGroupMaxWidth, alignment: .leading)
 
             if showsWordOverlayControls {
-                wordHeaderControlGroup(content: content)
-                    .frame(width: wordHeaderControlGroupWidth, alignment: .trailing)
+                wordHeaderControlGroup(content: content, compact: metrics.compactControls)
+                    .frame(width: metrics.controlGroupWidth, alignment: .trailing)
             }
         }
         .padding(.horizontal, wordHeaderHorizontalPadding)
@@ -1698,8 +1925,7 @@ struct OverlayView: View {
             .font(.system(size: 22, weight: .bold, design: .rounded))
             .foregroundStyle(.primary)
             .tracking(0.3)
-            .lineLimit(1)
-            .truncationMode(.tail)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: maxWidth, alignment: .leading)
     }
 
@@ -1710,8 +1936,7 @@ struct OverlayView: View {
         Text(phonetic)
             .font(.system(size: 11, weight: .regular, design: .monospaced))
             .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .fixedSize(horizontal: resistsHorizontalCompression, vertical: false)
+            .fixedSize(horizontal: resistsHorizontalCompression, vertical: true)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background(
@@ -1724,14 +1949,15 @@ struct OverlayView: View {
             )
     }
 
-    private func wordHeaderControlGroup(content: OverlayContent) -> some View {
+    private func wordHeaderControlGroup(content: OverlayContent, compact: Bool) -> some View {
         HStack(alignment: .center, spacing: 8) {
             pronunciationControl(
                 kind: .word,
-                hasText: !content.word.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                hasText: !content.word.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                compact: compact
             )
 
-            CopyButton(text: content.word)
+            CopyButton(text: content.word, title: L("Copy Word"))
 
             Button {
                 if isParagraphWordPanel {
@@ -2304,19 +2530,6 @@ private extension Array where Element == String {
     }
 }
 
-private extension ServiceTranslationResult {
-    var hasFailed: Bool {
-        if case .failed = state { return true }
-        return false
-    }
-
-    var readableText: String? {
-        guard case .ready(let text) = state,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        return text
-    }
-}
-
 struct ParagraphReadingSources {
     let results: [ServiceTranslationResult]
     let primary: ServiceTranslationResult
@@ -2326,21 +2539,16 @@ struct ParagraphReadingSources {
     }
 
     init(content: ParagraphOverlayContent, priority: [SentenceTranslationSource.SourceType]) {
-        let native = ServiceTranslationResult(
-            sourceType: .native,
-            modelName: nil,
-            state: content.translationState,
-            isComplete: !content.isRetranslating && !content.translationState.isLoading
-        )
-        var results = content.serviceResults
-        if content.showsNativeTranslation { results.insert(native, at: 0) }
-        self.results = results.sorted {
-            (priority.firstIndex(of: $0.sourceType) ?? .max) < (priority.firstIndex(of: $1.sourceType) ?? .max)
+        // Keep the paragraph being read at the top when another service finishes.
+        func rank(_ result: ServiceTranslationResult) -> Int {
+            if result.sourceType == content.primarySourceType { return -1 }
+            return priority.firstIndex(of: result.sourceType) ?? .max
         }
+        self.results = content.requestedResults.sorted { rank($0) < rank($1) }
         primary = self.results.first { $0.readableText != nil }
             ?? self.results.first(where: \.hasFailed)
             ?? self.results.first
-            ?? native
+            ?? content.nativeResult
     }
 }
 
@@ -2362,8 +2570,13 @@ enum ParagraphOriginalVisibilityPolicy {
         hidesOriginalTextSetting: Bool,
         isOriginalEditorExpanded: Bool,
         isManualInputFallback: Bool = false,
-        hasTranslationOutput: Bool = true
+        hasTranslationOutput: Bool = true,
+        reviewsOriginal: Bool = false
     ) -> Decision {
+        if reviewsOriginal, hasOriginalText, !isManualInputFallback {
+            return Decision(showsOriginalTextRegion: true, usesEditableOriginalText: false,
+                            showsOriginalEditorToggle: false, hidesOriginalTextRegion: false)
+        }
         let shouldHideOriginalText = hidesOriginalTextSetting && hasTranslationOutput
         let canEditOriginalText = isParagraphOverlayPinned
         let showsEditableFallback = canEditOriginalText && !hasOriginalText
@@ -2399,22 +2612,41 @@ enum WordOverlayHeaderLayoutPolicy {
         let identityGroupMaxWidth: CGFloat
         let titleMaxWidth: CGFloat
         let allowsPhoneticBadgeHorizontalCompression: Bool
+        let controlGroupWidth: CGFloat
+        let compactControls: Bool
+        let stacksControls: Bool
     }
 
     static func resolve(
         panelWidth: CGFloat,
         horizontalPadding: CGFloat,
         controlGroupWidth: CGFloat,
-        gapBetweenIdentityAndControls: CGFloat
+        gapBetweenIdentityAndControls: CGFloat,
+        word: String = "",
+        phonetic: String? = nil
     ) -> Metrics {
         let contentWidth = max(0, panelWidth - horizontalPadding * 2)
-        let reservedControlWidth = max(0, controlGroupWidth) + max(0, gapBetweenIdentityAndControls)
-        let identityGroupMaxWidth = max(0, contentWidth - reservedControlWidth)
+        let titleFont = NSFont.systemFont(ofSize: 22, weight: .bold)
+        let roundedFont = titleFont.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 22) }
+        let titleWidth = (word as NSString).size(withAttributes: [.font: roundedFont ?? titleFont, .kern: 0.3]).width
+        let phoneticWidth = displayedPhonetic(phonetic).map {
+            ($0 as NSString).size(withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)]).width + 16
+        } ?? 0
+        let requiredWidth = ceil(max(titleWidth, phoneticWidth))
+        let gap = max(0, gapBetweenIdentityAndControls)
+        let compact = controlGroupWidth > 0 && requiredWidth + controlGroupWidth + gap > contentWidth
+        // The 18 pt menu replaces the 42 pt auto-play toggle. Move the whole group below only if needed.
+        let controlsWidth = compact ? min(controlGroupWidth, 108) : max(0, controlGroupWidth)
+        let stacked = compact && requiredWidth + controlsWidth + gap > contentWidth
+        let identityGroupMaxWidth = stacked ? contentWidth : max(0, contentWidth - controlsWidth - gap)
 
         return Metrics(
             identityGroupMaxWidth: identityGroupMaxWidth,
             titleMaxWidth: identityGroupMaxWidth,
-            allowsPhoneticBadgeHorizontalCompression: false
+            allowsPhoneticBadgeHorizontalCompression: phoneticWidth > identityGroupMaxWidth,
+            controlGroupWidth: controlsWidth,
+            compactControls: compact,
+            stacksControls: stacked
         )
     }
 
@@ -2536,6 +2768,7 @@ struct CopyButton: View {
     @Environment(\.translationPasteboard) private var pasteboard
     let text: String
     var usesSubtleHeaderStyle = false
+    var title = L("Copy Translation")
     @State private var copied = false
     @State private var isHovered = false
 
@@ -2564,7 +2797,9 @@ struct CopyButton: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
-        .help(L("Copy to clipboard"))
+        .help(copied ? L("Copied") : title)
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(Text(copied ? L("Copied") : ""))
     }
 
     private var backgroundColor: Color {
@@ -2632,6 +2867,7 @@ private struct SelectableTextView: NSViewRepresentable {
     let font: NSFont
     let textColor: NSColor
     let preferredLineHeight: CGFloat
+    var highlight: NSRange? = nil
     var onWordDoubleClick: ((String, CGPoint) -> Void)? = nil
 
     func makeNSView(context: Context) -> SelectableTextContainerView {
@@ -2646,7 +2882,8 @@ private struct SelectableTextView: NSViewRepresentable {
             text: text,
             font: font,
             textColor: textColor,
-            preferredLineHeight: preferredLineHeight
+            preferredLineHeight: preferredLineHeight,
+            highlight: highlight
         )
     }
 
@@ -2850,16 +3087,32 @@ private final class SelectableTextContainerView: NSView {
         text: String,
         font: NSFont,
         textColor: NSColor,
-        preferredLineHeight: CGFloat
+        preferredLineHeight: CGFloat,
+        highlight: NSRange? = nil
     ) {
-        let attributedText = makeAttributedString(
+        var attributedText = makeAttributedString(
             text: text,
             font: font,
             textColor: textColor,
             preferredLineHeight: preferredLineHeight
         )
+        if let highlight, Range(highlight, in: text) != nil {
+            let marked = NSMutableAttributedString(attributedString: attributedText)
+            marked.addAttributes([
+                .font: NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask),
+                .foregroundColor: NSColor.labelColor,
+                .backgroundColor: NSColor.controlAccentColor.withAlphaComponent(0.20),
+            ], range: highlight)
+            attributedText = marked
+        }
         guard let storage = textView.textStorage, !storage.isEqual(to: attributedText) else { return }
+        // Updating the font, highlight or colors can move an existing double-click
+        // selection to the end. TextKit ranges are offsets into the UTF-16 string.
+        let selection = storage.string.utf16.elementsEqual(text.utf16) ? textView.selectedRanges : nil
         storage.setAttributedString(attributedText)
+        if let selection, textView.selectedRanges != selection {
+            textView.selectedRanges = selection
+        }
         cachedMeasurement = nil
         invalidateIntrinsicContentSize()
         needsLayout = true

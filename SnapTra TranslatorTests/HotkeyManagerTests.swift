@@ -297,6 +297,26 @@ final class HotkeyManagerTests: XCTestCase {
         XCTAssertEqual(observedFlags, [command])
     }
 
+    @MainActor
+    func testLetterPressedAfterModifierCancelsTapAndDoubleTap() throws {
+        var count: UInt32 = 10
+        let manager = HotkeyManager(keyDownCount: { count })
+        manager.start(singleKey: .leftCommand)
+        defer { manager.stop() }
+        var events = [String]()
+        manager.onTrigger = { events.append("down") }
+        manager.onTapRelease = { events.append("tap") }
+        manager.onRelease = { events.append("release") }
+        manager.onDoubleTap = { events.append("double") }
+        let command = NSEvent.ModifierFlags(rawValue: UInt(NX_DEVICELCMDKEYMASK)).union(.command)
+        let start = Date()
+        manager.handleFlagsChanged(try modifierEvent(keyCode: 55, flags: command), now: start)
+        count += 1
+        manager.handleFlagsChanged(try modifierEvent(keyCode: 55, flags: []), now: start.addingTimeInterval(0.08))
+        manager.handleFlagsChanged(try modifierEvent(keyCode: 55, flags: command), now: start.addingTimeInterval(0.15))
+        XCTAssertEqual(events, ["down", "release", "down"])
+    }
+
     private func modifierEvent(keyCode: UInt16, flags: NSEvent.ModifierFlags) throws -> NSEvent {
         try XCTUnwrap(NSEvent.keyEvent(
             with: .flagsChanged,
@@ -347,5 +367,88 @@ final class ContinuousLookupTests: XCTestCase {
                 isReplacing: replacing
             ))
         }
+    }
+}
+
+@MainActor
+final class ReadingGuideTests: XCTestCase {
+    func testGestureSummaryFollowsTheCurrentHotkeyAndEnabledActions() throws {
+        let suite = "ReadingGuideTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults, loginItemStatus: false)
+
+        let initial = ReadingGuide(settings: settings)
+        XCTAssertEqual(initial.key.shortcutLabel, "\(L("Left Control")) ⌃")
+        XCTAssertEqual(initial.summary, [L("Tap to keep"), L("Hold to scan"), L("Double-tap to select")].joined(separator: " · "))
+        XCTAssertEqual(initial.practiceHint, L("Point to charge and tap %@.", SingleKey.leftControl.title))
+        XCTAssertEqual(initial.nextStep, L("Next, double-tap %@ and select a line to translate.", SingleKey.leftControl.title))
+
+        settings.singleKey = .rightOption
+        settings.keepWordOverlayAfterTap = false
+        settings.continuousTranslation = false
+        settings.doubleTapSentenceTranslationMode = .cursorParagraph
+        let changed = ReadingGuide(settings: settings)
+        XCTAssertEqual(changed.key.shortcutLabel, "\(L("Right Option")) ⌥")
+        XCTAssertEqual(changed.practiceHint, L("Point to charge and hold %@.", SingleKey.rightOption.title))
+        XCTAssertEqual(changed.summary, [L("Hold to look up"), L("Double-tap for paragraph")].joined(separator: " · "))
+        XCTAssertEqual(changed.nextStep, L("Next, point to a paragraph and double-tap %@.", SingleKey.rightOption.title))
+
+        settings.singleKey = .fn
+        settings.ocrSentenceTranslationEnabled = false
+        let holdOnly = ReadingGuide(settings: settings)
+        XCTAssertEqual(holdOnly.key.shortcutLabel, "Fn")
+        XCTAssertEqual(holdOnly.summary, L("Hold to look up"))
+        XCTAssertNil(holdOnly.nextStep)
+    }
+
+    func testWordCompletionRequiresATranslationOrDefinition() {
+        var word = OverlayContent(
+            word: "charge",
+            phonetic: nil,
+            primaryTranslationState: .loading,
+            usesCompactPrimaryTranslationStyle: false
+        )
+        for state in [OverlayPrimaryTranslationState.loading, .empty, .failed("offline"),
+                      .ready("  ", isFallback: false), .ready("charge", isFallback: false)] {
+            word.primaryTranslationState = state
+            XCTAssertFalse(ReadingGuide.hasUsableResult(.result(word)))
+        }
+        word.primaryTranslationState = .ready("充电", isFallback: false)
+        XCTAssertTrue(ReadingGuide.hasUsableResult(.result(word)))
+
+        word.primaryTranslationState = .ready("charge", isFallback: false)
+        let entry = DictionaryEntry(
+            word: "charge",
+            phonetic: nil,
+            definitions: [.init(partOfSpeech: "v.", field: nil, meaning: "to supply power", translation: nil, examples: [])],
+            source: .systemDictionary,
+            synonyms: []
+        )
+        word.dictionarySections = [.init(sourceType: .system, state: .ready(entry))]
+        XCTAssertTrue(ReadingGuide.hasUsableResult(.result(word)))
+    }
+
+    func testGuideIgnoresBlankErrorsAndIncompleteParagraphs() {
+        for state in [OverlayState.idle, .noWord, .loading(nil), .paragraphLoading, .error("denied")] {
+            XCTAssertFalse(ReadingGuide.hasUsableResult(state))
+        }
+        var paragraph = ParagraphOverlayContent(
+            originalText: "Please charge the battery.",
+            translationState: .failed("missing language pack"),
+            serviceResults: [.init(sourceType: .youdao, modelName: nil, state: .ready("请"))]
+        )
+        XCTAssertFalse(ReadingGuide.hasUsableResult(.paragraphResult(paragraph)))
+        paragraph.serviceResults[0].state = .ready("请给电池充电。")
+        paragraph.serviceResults[0].isComplete = true
+        XCTAssertTrue(ReadingGuide.hasUsableResult(.paragraphResult(paragraph)))
+        paragraph.serviceResults = []
+        paragraph.translationState = .ready("请给电池充电。")
+        XCTAssertTrue(ReadingGuide.hasUsableResult(.paragraphResult(paragraph)))
+        paragraph.isManualTextEntry = true
+        XCTAssertFalse(ReadingGuide.hasUsableResult(.paragraphResult(paragraph)))
+        paragraph.isManualTextEntry = false
+        paragraph.isManualInputFallback = true
+        XCTAssertFalse(ReadingGuide.hasUsableResult(.paragraphResult(paragraph)))
     }
 }

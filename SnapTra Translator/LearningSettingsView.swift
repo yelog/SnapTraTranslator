@@ -1,17 +1,19 @@
-import AppKit
 import SwiftUI
-import SwiftData
+import AppKit
 import UniformTypeIdentifiers
 
 struct LearningSettingsView: View {
     @EnvironmentObject var model: AppModel
-    @StateObject private var learningService: LearningService
+    @ObservedObject private var learningService: LearningService
+    @ObservedObject private var favorites: WordFavoriteStore
     let hidesScrollIndicator: Bool
     @State private var searchText = ""
     @State private var filterMode: LearningWordFilter = .all
+    @State private var showsFavorites = false
     @State private var sourceLanguageFilter: String?
     @State private var showingDisableConfirmation = false
     @State private var showingClearConfirmation = false
+    @State private var showingClearFavoritesConfirmation = false
     @State private var showingCleanupConfirmation = false
     @State private var showingCleanupSettings = false
     @State private var disableRecordCount = 0
@@ -21,21 +23,25 @@ struct LearningSettingsView: View {
     @State private var exportResultMessage: String?
     @State private var searchTask: Task<Void, Never>?
 
-    init(modelContext: ModelContext, hidesScrollIndicator: Bool = false) {
-        _learningService = StateObject(wrappedValue: LearningService(modelContext: modelContext))
+    init(learningService: LearningService, hidesScrollIndicator: Bool = false) {
+        self.learningService = learningService
+        self.favorites = learningService.favorites
         self.hidesScrollIndicator = hidesScrollIndicator
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             headerRow
-            if !model.settings.learningEnabled {
-                learningDisabledNotice
-            }
+            collectionPicker
             searchAndFilterBar
-            wordListView
+            if showsFavorites {
+                favoriteList
+            } else {
+                wordListView
+            }
         }
         .onAppear {
+            if !model.settings.learningEnabled && !favorites.records.isEmpty { showsFavorites = true }
             Task {
                 await reloadWords()
                 await Task.yield()
@@ -48,6 +54,14 @@ struct LearningSettingsView: View {
             scheduleSearchReload()
         }
         .onChange(of: filterMode) { _, _ in
+            reloadWordsImmediately()
+        }
+        .onChange(of: availableLanguages) { _, languages in
+            if let sourceLanguageFilter, !languages.contains(sourceLanguageFilter) {
+                self.sourceLanguageFilter = nil
+            }
+        }
+        .onChange(of: showsFavorites) { _, _ in
             reloadWordsImmediately()
         }
         .onChange(of: sourceLanguageFilter) { _, _ in
@@ -72,7 +86,7 @@ struct LearningSettingsView: View {
             Text(L("This will delete mastered words older than %lld days and remove excess records beyond %lld.", model.settings.learningCleanupDays, model.settings.learningMaxRecords))
         }
         .confirmationDialog(
-            L("Clear All Learning Data?"),
+            L("Clear lookup history"),
             isPresented: $showingClearConfirmation,
             titleVisibility: .visible
         ) {
@@ -81,16 +95,26 @@ struct LearningSettingsView: View {
                     let cleared = await learningService.clearAllData()
                     cleanupResultIsError = !cleared
                     cleanupResultMessage = cleared
-                        ? L("Learning data cleared")
+                        ? L("Lookup history cleared")
                         : L("Failed to clear learning data")
                 }
             }
             Button(L("Cancel"), role: .cancel) {}
         } message: {
-            Text(L("This will delete all word records. This action cannot be undone."))
+            Text(L("Delete lookup history? Favorites will be kept."))
         }
         .confirmationDialog(
-            L("Turn Off Word Learning?"),
+            L("Clear favorites"),
+            isPresented: $showingClearFavoritesConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button(L("Clear favorites"), role: .destructive) { favorites.clear() }
+            Button(L("Cancel"), role: .cancel) {}
+        } message: {
+            Text(L("Delete all favorites and saved excerpts? This cannot be undone."))
+        }
+        .confirmationDialog(
+            L("Stop recording lookups?"),
             isPresented: $showingDisableConfirmation,
             titleVisibility: .visible
         ) {
@@ -102,7 +126,7 @@ struct LearningSettingsView: View {
             }
             Button(L("Cancel"), role: .cancel) {}
         } message: {
-            Text(L("There are %lld saved words. New lookups won't be recorded after you turn this off. Clear the existing records as well?", disableRecordCount))
+            Text(L("Keep or clear %lld existing records. Favorites will be kept.", disableRecordCount))
         }
     }
 
@@ -184,49 +208,43 @@ struct LearningSettingsView: View {
     }
 
     private var headerRow: some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
                 Text(L("Word Learning"))
                     .font(.headline)
-                Text(L("Track words you've looked up and review them with spaced repetition."))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                Spacer(minLength: 4)
+                Toggle(L("Record lookups on this Mac"), isOn: learningEnabledBinding)
+                    .font(.callout)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .layoutPriority(1)
+                    .disabled(isCheckingDisableAvailability)
+                managementMenu
             }
-
-            Spacer()
-
-            Toggle(L("Enable"), isOn: learningEnabledBinding)
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .fixedSize()
-                .disabled(isCheckingDisableAvailability)
-                .accessibilityLabel(L("Enable Word Learning"))
-
-            managementMenu
+            Text(model.settings.learningEnabled
+                ? L("Favorites are separate from lookup history and are never removed by automatic cleanup.")
+                : L("You can still bookmark, review, and export words."))
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
-    private var learningDisabledNotice: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "pause.circle.fill")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(L("Word Learning is Off"))
-                    .font(.caption)
-                    .fontWeight(.medium)
-                Text(L("New word lookups won't be recorded. Existing records can still be reviewed, exported, or deleted."))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+    private var collectionPicker: some View {
+        HStack {
+            Picker(L("Word Learning"), selection: $showsFavorites) {
+                Text(L("Lookup history")).tag(false)
+                Text("\(L("Favorites")) \(favorites.records.count)").tag(true)
             }
-
-            Spacer()
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            Spacer(minLength: 4)
+            Button {
+                QuickReviewWindowController.show(service: learningService)
+            } label: {
+                Label(L("Review 3 Words"), systemImage: "rectangle.stack")
+            }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private var searchAndFilterBar: some View {
@@ -236,7 +254,10 @@ struct LearningSettingsView: View {
                 searchAndFilterControlsStack
             }
 
-            filterPicker
+            if !showsFavorites { filterPicker }
+            if let error = favorites.errorMessage {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
 
             if let message = exportResultMessage {
                 statusMessage(message, color: message.hasPrefix(L("Export failed")) ? .red : .green) {
@@ -295,24 +316,36 @@ struct LearningSettingsView: View {
     }
 
     private var filterPicker: some View {
-        Picker("", selection: $filterMode) {
+        Picker(L("Lookup history"), selection: $filterMode) {
             ForEach(LearningWordFilter.allCases, id: \.self) { mode in
                 Text(filterTitle(for: mode)).tag(mode)
             }
         }
+        .labelsHidden()
         .pickerStyle(.segmented)
     }
 
     private var languagePicker: some View {
         Picker(L("Language"), selection: $sourceLanguageFilter) {
             Text(L("All Languages")).tag(String?.none)
-            ForEach(learningService.availableLanguageIdentifiers, id: \.self) { identifier in
+            ForEach(availableLanguages, id: \.self) { identifier in
                 Text(LearningLanguageDisplay.name(for: identifier)).tag(Optional(identifier))
             }
         }
         .labelsHidden()
         .pickerStyle(.menu)
         .frame(width: 130)
+    }
+
+    private var availableLanguages: [String] {
+        if showsFavorites {
+            return Set(favorites.records.values.compactMap(\.sourceLanguageIdentifier)).sorted()
+        }
+        return learningService.availableLanguageIdentifiers
+    }
+
+    private var matchingFavorites: [WordFavorite] {
+        favorites.matching(searchText: searchText, language: sourceLanguageFilter)
     }
 
     private var managementMenu: some View {
@@ -336,28 +369,37 @@ struct LearningSettingsView: View {
                     Label(L("CSV"), systemImage: "tablecells")
                 }
             }
-            .disabled(learningService.visibleRows.isEmpty)
+            .disabled(showsFavorites ? matchingFavorites.isEmpty : learningService.visibleRows.isEmpty)
 
             Divider()
 
-            Button {
-                showingCleanupSettings = true
-            } label: {
-                Label(L("Auto Cleanup"), systemImage: "clock.arrow.circlepath")
-            }
+            if showsFavorites {
+                Button(role: .destructive) {
+                    showingClearFavoritesConfirmation = true
+                } label: {
+                    Label(L("Clear favorites"), systemImage: "trash")
+                }
+                .disabled(favorites.records.isEmpty)
+            } else {
+                Button {
+                    showingCleanupSettings = true
+                } label: {
+                    Label(L("Auto Cleanup"), systemImage: "clock.arrow.circlepath")
+                }
 
-            Button {
-                presentCleanupConfirmation()
-            } label: {
-                Label(L("Cleanup Now"), systemImage: "trash.slash")
-            }
+                Button {
+                    presentCleanupConfirmation()
+                } label: {
+                    Label(L("Cleanup Now"), systemImage: "trash.slash")
+                }
 
-            Divider()
+                Divider()
 
-            Button(role: .destructive) {
-                showingClearConfirmation = true
-            } label: {
-                Label(L("Clear learning data"), systemImage: "trash")
+                Button(role: .destructive) {
+                    showingClearConfirmation = true
+                } label: {
+                    Label(L("Clear lookup history"), systemImage: "trash")
+                }
             }
         } label: {
             Label(L("Manage"), systemImage: "ellipsis.circle")
@@ -377,6 +419,62 @@ struct LearningSettingsView: View {
             count = learningService.masteredCount
         }
         return "\(mode.title) \(count)"
+    }
+
+    @ViewBuilder
+    private var favoriteList: some View {
+        let matches = matchingFavorites
+        if matches.isEmpty {
+            ContentUnavailableView {
+                Label(favorites.records.isEmpty ? L("No favorites yet") : L("No matching words"), systemImage: "bookmark")
+            } description: {
+                if favorites.records.isEmpty {
+                    Text(L("Select the bookmark on a word card to save it on this Mac."))
+                }
+            }
+            .frame(maxHeight: .infinity)
+        } else {
+            List(matches, id: \.key) { favorite in
+                let key = favorite.key
+                HStack {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text(favorite.word).font(.headline)
+                            Text(LearningLanguageDisplay.name(for: favorite.sourceLanguageIdentifier))
+                                .foregroundStyle(.secondary)
+                            if let date = favorite.nextReviewDate {
+                                Label(WordRecordRowModel.formatReviewDate(date) ?? "", systemImage: "calendar")
+                                    .font(.caption)
+                                    .foregroundStyle(date <= Date() ? Color.orange : Color.secondary)
+                            } else {
+                                Text(L("Mastered")).font(.caption).foregroundStyle(.green)
+                            }
+                        }
+                        Text(favorite.definitionText ?? L("No saved meaning"))
+                            .foregroundStyle(.secondary)
+                        if let example = favorite.example {
+                            Text(example).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .textSelection(.enabled)
+                    Spacer()
+                    Menu {
+                        if favorite.example != nil {
+                            Button(L("Remove saved excerpt")) { favorites.removeExample(key: key) }
+                        }
+                        Button(L("Remove from Favorites"), role: .destructive) { favorites.remove(key: key) }
+                    } label: {
+                        Image(systemName: "ellipsis.circle").frame(width: 22, height: 22)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .accessibilityLabel(L("More"))
+                }
+                .padding(.vertical, 5)
+            }
+            .listStyle(.bordered(alternatesRowBackgrounds: true))
+            .scrollIndicators(hidesScrollIndicator ? .hidden : .automatic, axes: .vertical)
+        }
     }
 
     private var wordListView: some View {
@@ -452,22 +550,23 @@ struct LearningSettingsView: View {
     }
 
     private var emptyStateView: some View {
-        VStack(spacing: 12) {
-            Image(systemName: model.settings.learningEnabled ? "book.closed" : "pause.circle")
+        let filtered = !searchText.isEmpty || sourceLanguageFilter != nil || filterMode != .all
+        return VStack(spacing: 12) {
+            Image(systemName: filtered ? "magnifyingglass" : (model.settings.learningEnabled ? "book.closed" : "pause.circle"))
                 .font(.system(size: 48))
                 .foregroundStyle(.tertiary)
-            Text(model.settings.learningEnabled ? L("No words yet") : L("Word Learning is Off"))
+            Text(filtered ? L("No matching words") : (model.settings.learningEnabled ? L("No words yet") : L("Lookup history is off")))
                 .font(.headline)
                 .foregroundStyle(.secondary)
-            Text(
-                model.settings.learningEnabled
-                    ? L("Words you look up will appear here. Hold the hotkey and move your cursor over English words to start learning.")
-                    : L("Turn word learning back on to record words you look up.")
-            )
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 300)
+            if !filtered {
+                Text(model.settings.learningEnabled
+                    ? L("Move your cursor over a word and press the shortcut")
+                    : L("Select the bookmark on a word card to save it on this Mac."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 300)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -491,6 +590,7 @@ struct LearningSettingsView: View {
     }
 
     private func reloadWords() async {
+        guard !showsFavorites else { return }
         await learningService.reloadWords(
             filter: filterMode,
             searchText: searchText,
@@ -569,7 +669,7 @@ struct LearningSettingsView: View {
             let cleared = await learningService.clearAllData()
             cleanupResultIsError = !cleared
             cleanupResultMessage = cleared
-                ? L("Learning data cleared")
+                ? L("Lookup history cleared")
                 : L("Failed to clear learning data")
         }
     }
@@ -588,18 +688,24 @@ struct LearningSettingsView: View {
 
     private func exportWords(format: LearningExportFormat) {
         Task {
-            let rows = await learningService.exportRows(
-                filter: filterMode,
-                searchText: searchText,
-                sourceLanguageIdentifier: sourceLanguageFilter
-            )
+            let rows: [LearningExportRow]
+            if showsFavorites {
+                rows = matchingFavorites.map { LearningExportRow(record: $0) }
+            } else {
+                rows = await learningService.exportRows(
+                    filter: filterMode,
+                    searchText: searchText,
+                    sourceLanguageIdentifier: sourceLanguageFilter
+                )
+            }
             guard !rows.isEmpty else { return }
 
             let panel = NSSavePanel()
             panel.title = L("Export Learning Words")
-            panel.nameFieldStringValue = "snaptra-learning-words.\(format.fileExtension)"
+            let name = showsFavorites ? "snaptra-favorites" : "snaptra-learning-words"
+            panel.nameFieldStringValue = "\(name).\(format.fileExtension)"
             panel.canCreateDirectories = true
-            panel.allowedContentTypes = [.plainText]
+            panel.allowedContentTypes = [UTType(filenameExtension: format.fileExtension) ?? .plainText]
 
             let response = panel.runModal()
             guard response == .OK, let url = panel.url else { return }
@@ -648,7 +754,7 @@ struct WordRecordRowModel: Identifiable, Equatable {
         needsReview = !record.isMastered && (record.nextReviewDate ?? .distantFuture) <= now
     }
 
-    private static func formatReviewDate(_ date: Date?) -> String? {
+    fileprivate static func formatReviewDate(_ date: Date?) -> String? {
         guard let date else { return nil }
         let calendar = Calendar.current
         if calendar.isDateInToday(date) {
