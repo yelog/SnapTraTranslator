@@ -5,12 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.3.11-beta.11] - 2026-12-14
 
 ### Added
 
 - Try the current shortcut in Settings, see enabled gestures in the menu bar and open a text entry panel without screen access.
 - Review the sentence around a word, check the highlighted occurrence, correct OCR text or select a larger area. Preview the text and recipients before translating context with an external service.
+- Change the source language on a word card for one lookup. This keeps your language settings and lookup count unchanged.
 - Restrict queries to built-in and offline services, inspect custom service hosts and preview the exact image before each image translation.
 - Save favorites independently of lookup history. Optionally include the original excerpt, review up to three words and export favorites.
 
@@ -18,9 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - New installations request one sentence translation at a time. Existing multi-service configurations retain parallel requests. The first readable source stays selected until you choose another or its stream fails.
 - Test service latency only on request, using sample text. Distinguish temporary in-place display from replacing selected text in the direct download.
+- Language pack errors now show the actual language pair. Open translation settings from the word card to download a missing pack.
 
 ### Fixed
 
+- Keep ambiguous words such as “corner” in the configured language when the surrounding text gives too little evidence to switch languages. This avoids misleading language pack prompts (#31).
+- Ignore selections in other windows when looking up a word under the pointer. Continuous lookup resumes when you move to another window (#13).
 - Offer recovery after a missed tap while keeping continuous scanning quiet over blank areas.
 - Wait for a complete in-place translation and return to the panel after all requests fail. Keep unverified paste results available to copy without repeating the write.
 
