@@ -9,6 +9,9 @@
 # macOS
 .DS_Store
 
+# Local exports and previews
+/output/
+
 # Xcode
 build/
 !scripts/build/
