@@ -35,6 +35,16 @@ enum LearningDefinitionUpdateResult: Equatable {
     case unchanged
 }
 
+/// Retained by the word card, including while the reader opens a sentence or another word.
+@MainActor
+final class LearningLookup: Equatable {
+    fileprivate var savedRecord: (id: PersistentIdentifier, count: Int)?
+
+    nonisolated static func == (lhs: LearningLookup, rhs: LearningLookup) -> Bool {
+        lhs === rhs
+    }
+}
+
 @MainActor
 final class LearningService: ObservableObject {
     private let modelContext: ModelContext
@@ -166,7 +176,12 @@ final class LearningService: ObservableObject {
         }
     }
 
-    func recordLookup(word: String, definitionText: String? = nil, sourceLanguageIdentifier: String? = nil) async {
+    func recordLookup(
+        word: String,
+        definitionText: String? = nil,
+        sourceLanguageIdentifier: String? = nil,
+        lookup: LearningLookup? = nil
+    ) async {
         guard isRecordingEnabled() else { return }
         let normalizedWord = word.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedWord.isEmpty else { return }
@@ -176,20 +191,21 @@ final class LearningService: ObservableObject {
             let descriptor = FetchDescriptor<WordRecord>(
                 predicate: #Predicate { $0.word == normalizedWord }
             )
-            let existing = try modelContext.fetch(descriptor).first
-
-            if let record = existing {
+            let record: WordRecord
+            if let existing = try modelContext.fetch(descriptor).first {
+                record = existing
                 record.recordLookup(definitionText: definitionText, sourceLanguageIdentifier: normalizedLanguage)
             } else {
-                let newRecord = WordRecord(
+                record = WordRecord(
                     word: normalizedWord,
                     definitionText: definitionText,
                     sourceLanguageIdentifier: normalizedLanguage
                 )
-                modelContext.insert(newRecord)
+                modelContext.insert(record)
             }
 
             try modelContext.save()
+            lookup?.savedRecord = (record.persistentModelID, record.lookupCount)
         } catch {
             print("Failed to record word lookup: \(error)")
         }
@@ -198,18 +214,40 @@ final class LearningService: ObservableObject {
     @discardableResult
     func updateDefinition(
         word: String,
-        definitionText: String?
+        definitionText: String?,
+        lookup: LearningLookup? = nil,
+        correctedSourceLanguageIdentifier: String? = nil
     ) async -> LearningDefinitionUpdateResult {
         guard isRecordingEnabled() else { return .unchanged }
         let normalizedWord = word.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedWord.isEmpty else { return .unchanged }
+        let correctedLanguage = Self.normalizedLanguageIdentifier(correctedSourceLanguageIdentifier)
+        if correctedSourceLanguageIdentifier != nil {
+            guard lookup != nil, correctedLanguage != nil,
+                  definitionText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+                return .unchanged
+            }
+        }
 
         do {
             let descriptor = FetchDescriptor<WordRecord>(
                 predicate: #Predicate { $0.word == normalizedWord }
             )
-            if let record = try modelContext.fetch(descriptor).first {
-                guard record.updateDefinition(definitionText) else { return .unchanged }
+            let existing = try modelContext.fetch(descriptor).first
+            // A late correction must not overwrite a newer lookup or a recreated history row.
+            if let lookup {
+                guard let saved = lookup.savedRecord, let existing,
+                      saved.id == existing.persistentModelID, saved.count == existing.lookupCount else {
+                    return .unchanged
+                }
+            }
+            if let record = existing {
+                let definitionChanged = record.updateDefinition(definitionText)
+                if let correctedLanguage, correctedLanguage != record.sourceLanguageIdentifier {
+                    record.updateSourceLanguage(correctedLanguage)
+                } else if !definitionChanged {
+                    return .unchanged
+                }
                 try modelContext.save()
                 return .updated
             } else {

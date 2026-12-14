@@ -398,7 +398,7 @@ struct OverlayView: View {
                 ParagraphReadingViewport {
                     wordDefinitions(content: content)
                 }
-                .id(content.word)
+                .id(content.lookupID)
             } else {
                 wordDefinitions(content: content)
             }
@@ -423,6 +423,9 @@ struct OverlayView: View {
                     .accessibilityIdentifier("showWordContext")
                 }
                 Spacer()
+                if let source = content.sourceLanguageIdentifier, let lookupID = content.lookupID {
+                    wordSourceMenu(source: source, lookupID: lookupID)
+                }
                 WordFavoriteButton(service: model.learningService, content: content, example: content.readingContext?.text)
             }
             .padding(.horizontal, wordHeaderHorizontalPadding)
@@ -431,6 +434,42 @@ struct OverlayView: View {
         if !content.visibleDictionarySections.isEmpty {
             dictionarySectionsView(sections: content.visibleDictionarySections)
         }
+    }
+
+    private func wordSourceMenu(source: String, lookupID: UUID) -> some View {
+        let configured = [model.settings.sourceLanguage, model.settings.targetLanguage]
+        var seen = Set<String>()
+        let choices = (configured + [source] + TranslationLanguages.common.map(\.id)).filter {
+            seen.insert(Locale.Language(identifier: $0).minimalIdentifier).inserted
+        }
+        let name = TranslationLanguages.localizedName(for: source)
+        let help = L("Change source language for this word")
+        return Menu {
+            ForEach(choices, id: \.self) { identifier in
+                let selected = Locale.Language(identifier: identifier).minimalIdentifier
+                    == Locale.Language(identifier: source).minimalIdentifier
+                Button {
+                    model.changeWordSource(to: identifier, lookupID: lookupID)
+                } label: {
+                    if selected {
+                        Label(name, systemImage: "checkmark")
+                    } else {
+                        Text(TranslationLanguages.localizedName(for: identifier))
+                    }
+                }
+                .disabled(selected)
+            }
+        } label: {
+            Text(name)
+                .font(.callout)
+                .lineLimit(1)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help(help)
+        .accessibilityLabel(Text(help))
+        .accessibilityValue(Text(name))
+        .accessibilityIdentifier("wordSourceLanguage")
     }
 
     private var paragraphLoadingView: some View {
@@ -2069,14 +2108,19 @@ struct OverlayView: View {
                 case .empty:
                     EmptyView()
 
-                case .failed(let message):
-                    HStack(spacing: 8) {
+                case .failed(let message, let needsLanguagePack):
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Image(systemName: "exclamationmark.circle")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.secondary)
-                        Text(message)
-                            .font(.system(size: 13, weight: .medium, design: .rounded))
-                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(message)
+                                .font(.system(size: 13, weight: .medium, design: .rounded))
+                                .foregroundStyle(.secondary)
+                            if showsWordOverlayControls {
+                                wordRecoveryActions(content: content, needsLanguagePack: needsLanguagePack)
+                            }
+                        }
                         Spacer()
                     }
                     .padding(.horizontal, 18)
@@ -2085,11 +2129,33 @@ struct OverlayView: View {
             }
             .frame(maxWidth: .infinity, minHeight: shouldHideReadyTranslation ? 8 : compactSectionMinHeight, alignment: .topLeading)
         } else if isParagraphWordPanel, content.visibleDictionarySections.isEmpty,
-                  case .failed(let message) = content.primaryTranslationState {
+                  case .failed(let message, _) = content.primaryTranslationState {
             paragraphErrorContent(message: L(message))
                 .padding(.horizontal, wordHeaderHorizontalPadding)
                 .padding(.bottom, 16)
         }
+    }
+
+    @available(macOS 15.0, *)
+    private func wordRecoveryActions(content: OverlayContent, needsLanguagePack: Bool) -> some View {
+        let configured = [model.settings.sourceLanguage, model.settings.targetLanguage]
+        let script = LookupLanguagePairResolver.observedScriptFamily(for: content.word)
+        return HStack(spacing: 12) {
+            if let lookupID = content.lookupID, let actual = content.sourceLanguageIdentifier,
+               !configured.contains(actual),
+               let preferred = configured.first(where: { LookupLanguagePairResolver.scriptFamily(for: $0) == script }) {
+                Button(L("Translate as %@", TranslationLanguages.localizedName(for: preferred))) {
+                    model.changeWordSource(to: preferred, lookupID: lookupID)
+                }
+            }
+            if needsLanguagePack {
+                Button(L("Download Language Pack")) {
+                    model.languagePackManager?.openTranslationSettings()
+                }
+            }
+        }
+        .font(.callout)
+        .buttonStyle(.link)
     }
 
     @ViewBuilder

@@ -82,7 +82,7 @@ final class SentenceReadingCardTests: XCTestCase {
         let settings = SettingsStore(defaults: defaults, loginItemStatus: false)
         settings.learningEnabled = false
         let container = try ModelContainer(for: WordRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-        return AppModel(settings: settings, modelContext: container.mainContext)
+        return AppModel(settings: settings, modelContext: ModelContext(container))
     }
 
     func testDismissingOverlayPreservesDisplayedLanguagePackStatus() async throws {
@@ -142,6 +142,118 @@ final class SentenceReadingCardTests: XCTestCase {
             ),
             LookupLanguagePair(sourceIdentifier: "fr", targetIdentifier: "zh-Hans")
         )
+    }
+
+    func testWordSourceMenuCorrectsOnlyThisLookupAndPreservesItsContext() async throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        model.settings.continuousTranslation = false
+        model.settings.copyWord = false
+        model.settings.playWordPronunciation = false
+        model.settings.dictionarySources = []
+        model.settings.learningEnabled = true
+        // Same-language lookup completes locally without installed packs or a live translation session.
+        model.settings.sourceLanguage = "en"
+        model.settings.targetLanguage = "en"
+        let history = LearningLookup()
+        await model.learningService.recordLookup(
+            word: "corner", definitionText: "old", sourceLanguageIdentifier: "fr", lookup: history
+        )
+        var word = OverlayContent(
+            word: "corner", phonetic: nil,
+            primaryTranslationState: .failed("Missing pack", needsLanguagePack: true),
+            usesCompactPrimaryTranslationStyle: false, sourceLanguageIdentifier: "fr", targetLanguageIdentifier: "en"
+        )
+        word.readingContext = WordReadingContext(
+            word: word.word, line: "corner vertices", token: NSRange(location: 0, length: 6)
+        )
+        word.lookupID = UUID()
+        word.historyLookup = history
+        var sentence = ParagraphOverlayContent(translationState: .ready("Saved sentence"))
+        sentence.contextWord = word
+        model.overlayState = .paragraphResult(sentence)
+        model.returnToWord()
+        let previousID = try XCTUnwrap(model.activeLookupID)
+        let controller = model.overlayWindowController
+        let window = try XCTUnwrap(controller.window)
+        window.layoutIfNeeded()
+        func popUpButton(in view: NSView) -> NSPopUpButton? {
+            if let button = view as? NSPopUpButton { return button }
+            return view.subviews.lazy.compactMap { popUpButton(in: $0) }.first
+        }
+        let button = try XCTUnwrap(popUpButton(in: XCTUnwrap(window.contentView)))
+        let menu = try XCTUnwrap(button.menu)
+        let chooseEnglish: @MainActor @Sendable () -> Void = {
+            defer { menu.cancelTrackingWithoutAnimation() }
+            XCTAssertTrue(controller.isTrackingMenu)
+            model.handleTapKeptOverlayMouseMoved(to: CGPoint(x: -1000, y: -1000))
+            XCTAssertTrue(window.isVisible)
+            let index = menu.indexOfItem(withTitle: TranslationLanguages.localizedName(for: "en"))
+            guard index >= 0 else { return XCTFail("Missing English source option") }
+            menu.performActionForItem(at: index)
+        }
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSMenu.didBeginTrackingNotification, object: menu, queue: nil
+        ) { _ in
+            RunLoop.main.perform(inModes: [.common]) {
+                MainActor.assumeIsolated(chooseEnglish)
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        button.performClick(nil)
+        let record = try XCTUnwrap(model.modelContext.fetch(FetchDescriptor<WordRecord>()).first)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while record.sourceLanguageIdentifier != "en", ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertFalse(controller.isTrackingMenu)
+        XCTAssertEqual(record.lookupCount, 1)
+        XCTAssertEqual(record.sourceLanguageIdentifier, "en")
+        XCTAssertEqual(record.definitionText, "corner")
+        guard case .result(let updated) = model.overlayState else { return XCTFail("Word card disappeared") }
+        XCTAssertEqual(updated.sourceLanguageIdentifier, "en")
+        XCTAssertEqual(updated.readingContext, word.readingContext)
+        XCTAssertEqual(updated.historyLookup, history)
+        XCTAssertNotEqual(updated.lookupID, previousID)
+        model.changeWordSource(to: "es", lookupID: previousID)
+        XCTAssertEqual(model.activeLookupID, updated.lookupID)
+        XCTAssertEqual(model.settings.sourceLanguage, "en")
+        XCTAssertEqual(model.settings.targetLanguage, "en")
+    }
+
+    func testChangingChildWordLanguageKeepsSentenceAndRejectsLateActions() async throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        model.settings.continuousTranslation = false
+        model.settings.playWordPronunciation = false
+        model.settings.copyWord = false
+        model.settings.dictionarySources = []
+        model.settings.sourceLanguage = "en"
+        model.settings.targetLanguage = "zh-Hans"
+        model.settings.bidirectionalTranslationEnabled = true
+        let sentence = ParagraphOverlayContent(
+            originalText: "Je mange du pain.", translationState: .ready("我在吃面包。"),
+            sourceLanguageIdentifier: "fr", selectedTargetLanguageIdentifier: "zh-Hans"
+        )
+        let anchor = CGPoint(x: 400, y: 400)
+        model.updateOverlay(state: .paragraphResult(sentence), anchor: anchor)
+        model.lookupParagraphWord("pain", from: .original, at: anchor)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while model.paragraphWordContent == nil, ContinuousClock.now < deadline { await Task.yield() }
+        let original = try XCTUnwrap(model.paragraphWordContent)
+        XCTAssertEqual(original.sourceLanguageIdentifier, "fr")
+        let originalID = try XCTUnwrap(original.lookupID)
+        model.changeWordSource(to: "en", lookupID: originalID)
+        while model.paragraphWordContent?.lookupID == originalID, ContinuousClock.now < deadline { await Task.yield() }
+        let corrected = try XCTUnwrap(model.paragraphWordContent)
+        XCTAssertEqual(corrected.sourceLanguageIdentifier, "en")
+        XCTAssertEqual(corrected.targetLanguageIdentifier, "zh-Hans")
+        XCTAssertEqual(corrected.historyLookup, original.historyLookup)
+        XCTAssertEqual(model.overlayState, .paragraphResult(sentence))
+        XCTAssertTrue(model.paragraphWordWindowController.isVisible)
+        model.dismissParagraphWord()
+        model.changeWordSource(to: "fr", lookupID: try XCTUnwrap(corrected.lookupID))
+        await Task.yield()
+        XCTAssertNil(model.paragraphWordContent)
+        XCTAssertEqual(model.overlayState, .paragraphResult(sentence))
     }
 
     func testEditingOriginalTextInvalidatesTheResolvedDirection() {

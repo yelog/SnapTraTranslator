@@ -396,6 +396,125 @@ final class OCRTokenClassifierTests: XCTestCase {
         XCTAssertEqual(result, pair)
     }
 
+    func testIsolatedASCIIWordUsesTheConfiguredLatinSideWithoutRecognition() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en-US", targetIdentifier: "zh-Hans")
+        for configured in [pair, pair.reversed()] {
+            for word in ["corner", "Convex", "“corner”", "long-term", "corner 42 @reader"] {
+                let result = LookupLanguagePairResolver.resolve(
+                    configuredPair: configured,
+                    observedText: word,
+                    bidirectionalEnabled: true,
+                    hypotheses: { _ in
+                        XCTFail("No model result should override the only configured Latin language")
+                        return [.init(languageIdentifier: "fr", confidence: 1)]
+                    }
+                )
+                XCTAssertEqual(result, pair, word)
+            }
+        }
+    }
+
+    func testWeakLatinLabelsKeepTheConfiguredDirectionForWordAndSentenceLookup() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+        for (word, line) in [("corner", "corner vertices"), ("Convex", "Convex Check")] {
+            for observed in [word, line] {
+                let result = LookupLanguagePairResolver.resolve(
+                    configuredPair: pair,
+                    observedText: observed,
+                    contextText: observed == word ? line : nil,
+                    bidirectionalEnabled: true,
+                    hypotheses: { text in
+                        [.init(languageIdentifier: "fr", confidence: text == line ? 0.64 : 0.99)]
+                    }
+                )
+                XCTAssertEqual(result, pair, observed)
+            }
+        }
+    }
+
+    func testLatinTextRequiresTwoWordsEightLettersAndStrongEvidenceForThirdLanguage() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+        let french = LookupLanguagePair.fixed(sourceIdentifier: "fr", targetIdentifier: "zh-Hans")
+        for (text, confidence, expected) in [
+            ("bon jour", 1.0, pair),
+            ("bonjour 1", 1.0, pair),
+            ("bonjour !", 1.0, pair),
+            ("bonjour ! @someone", 1.0, pair),
+            ("mon amour", 0.94, pair),
+            ("mon amour", 0.95, french),
+        ] {
+            for observed in ["amour", text] {
+                let result = LookupLanguagePairResolver.resolve(
+                    configuredPair: pair,
+                    observedText: observed,
+                    contextText: observed == text ? nil : text,
+                    bidirectionalEnabled: true,
+                    hypotheses: { _ in [.init(languageIdentifier: "fr", confidence: confidence)] }
+                )
+                XCTAssertEqual(result, expected, text)
+            }
+        }
+    }
+
+    func testDistinctiveLatinWordNeedsStrongEvidenceToLeaveThePair() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+        let french = LookupLanguagePair.fixed(sourceIdentifier: "fr", targetIdentifier: "zh-Hans")
+        for word in ["café", "cafe\u{301}"] {
+            for (confidence, expected) in [(0.79, pair), (0.8, french)] {
+                let result = LookupLanguagePairResolver.resolve(
+                    configuredPair: pair,
+                    observedText: word,
+                    bidirectionalEnabled: true,
+                    hypotheses: { _ in [.init(languageIdentifier: "fr", confidence: confidence)] }
+                )
+                XCTAssertEqual(result, expected)
+            }
+        }
+    }
+
+    func testLatinContextAndReadingCardHintDisambiguateLongerWords() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
+        let french = LookupLanguagePair.fixed(sourceIdentifier: "fr", targetIdentifier: "zh-Hans")
+        let line = "La maison est au bord de la mer."
+        for useHint in [true, false] {
+            let result = LookupLanguagePairResolver.resolve(
+                configuredPair: pair,
+                observedText: "maison",
+                contextText: useHint ? nil : line,
+                languageHint: useHint ? "fr" : nil,
+                bidirectionalEnabled: true,
+                hypotheses: { text in
+                    [.init(languageIdentifier: text == line ? "fr" : "en", confidence: 1)]
+                }
+            )
+            XCTAssertEqual(result, french)
+        }
+    }
+
+    func testTwoConfiguredLatinLanguagesAllowReversalButRejectASpuriousThirdLanguage() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "fr-CA")
+        for (language, expected) in [("fr", pair.reversed()), ("it", pair)] {
+            let result = LookupLanguagePairResolver.resolve(
+                configuredPair: pair,
+                observedText: "bonjour",
+                bidirectionalEnabled: true,
+                hypotheses: { _ in [.init(languageIdentifier: language, confidence: 0.9)] }
+            )
+            XCTAssertEqual(result, expected)
+        }
+    }
+
+    func testLatinWordStillUsesDetectedLanguageWhenNeitherSideIsLatin() {
+        let pair = LookupLanguagePair.fixed(sourceIdentifier: "ja", targetIdentifier: "zh-Hans")
+        let result = LookupLanguagePairResolver.resolve(
+            configuredPair: pair,
+            observedText: "corner",
+            bidirectionalEnabled: true,
+            hypotheses: { _ in [.init(languageIdentifier: "en", confidence: 0.71)] }
+        )
+        XCTAssertEqual(result, .fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans"))
+    }
+
     func testResolverUsesContextForConfusableShortWord() {
         let pair = LookupLanguagePair.fixed(sourceIdentifier: "en", targetIdentifier: "zh-Hans")
 

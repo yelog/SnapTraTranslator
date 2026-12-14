@@ -209,6 +209,9 @@ nonisolated enum LookupSourceLanguageDetector {
     private static let chineseVariantConfidence = 0.95
     private static let japaneseHanConfidence = 0.95
     private static let cyrillicOverrideConfidence = 0.95
+    private static let latinWordOverrideConfidence = 0.8
+    private static let latinTextOverrideConfidence = 0.95
+    private static let minimumLatinTextLength = 8
     private static let confusableWordLength = 5
     private static let minimumContextLength = 12
     private static let minimumHanContextLength = 6
@@ -286,6 +289,23 @@ nonisolated enum LookupSourceLanguageDetector {
         configuredPair: LookupLanguagePair,
         hypotheses: HypothesisProvider
     ) -> String? {
+        if script == .latin, let configured = configuredSide(for: .latin, in: configuredPair) {
+            if let languageHint, scriptCompatibility(of: languageHint, with: .latin) {
+                return languageHint
+            }
+
+            if let context, context != observed, contextProfile?.dominantScript == .latin,
+               let identifier = latinCandidate(
+                   in: context, isContext: true, configuredPair: configuredPair, hypotheses: hypotheses
+               ) {
+                return identifier
+            }
+
+            return latinCandidate(
+                in: observed, isContext: false, configuredPair: configuredPair, hypotheses: hypotheses
+            ) ?? configured
+        }
+
         let observedLength = letterCount(of: observed)
         let observedCandidate = decisiveCandidate(
             from: hypotheses(observed),
@@ -330,6 +350,62 @@ nonisolated enum LookupSourceLanguageDetector {
         }
 
         return observedIdentifier ?? configuredSide(for: script, in: configuredPair)
+    }
+
+    /// Isolated ASCII words are shared across languages. Require stronger evidence
+    /// to leave the configured pair, including when the OCR line is a short label.
+    private static func latinCandidate(
+        in text: String,
+        isContext: Bool,
+        configuredPair: LookupLanguagePair,
+        hypotheses: HypothesisProvider
+    ) -> String? {
+        var wordCount = 0
+        var letterCount = 0
+        var hasDistinctiveLetter = false
+        var inWord = false
+        for character in text {
+            if character.isWhitespace {
+                inWord = false
+                continue
+            }
+            guard let scalar = character.unicodeScalars.first,
+                  LookupLanguagePairResolver.scalarScript(for: scalar) == .latin else { continue }
+            if !inWord {
+                wordCount += 1
+                inWord = true
+            }
+            letterCount += 1
+            hasDistinctiveLetter = hasDistinctiveLetter || !character.isASCII
+            if wordCount >= 2 && letterCount >= minimumLatinTextLength { break }
+        }
+
+        let hasEnoughText = wordCount >= 2 && letterCount >= minimumLatinTextLength
+        guard !isContext || hasEnoughText else { return nil }
+        let hasDistinctiveWord = wordCount == 1 && hasDistinctiveLetter
+        let source = configuredPair.sourceLanguage
+        let target = configuredPair.targetLanguage
+        let bothLatin = source.script == target.script && source.languageCode != target.languageCode
+        guard bothLatin || hasEnoughText || hasDistinctiveWord else { return nil }
+
+        guard let candidate = decisiveCandidate(
+            from: hypotheses(text),
+            compatibleWith: .latin,
+            thresholds: letterCount < 8 ? shortTextThresholds : longTextThresholds
+        ) else { return nil }
+        let detected = Locale.Language(identifier: candidate.identifier)
+        if [source, target].contains(where: {
+            $0.script == detected.script && $0.languageCode == detected.languageCode
+        }) {
+            return candidate.identifier
+        }
+        if hasEnoughText && candidate.confidence >= latinTextOverrideConfidence {
+            return candidate.identifier
+        }
+        if hasDistinctiveWord && candidate.confidence >= latinWordOverrideConfidence {
+            return candidate.identifier
+        }
+        return nil
     }
 
     // MARK: - Han Languages

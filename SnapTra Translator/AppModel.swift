@@ -15,6 +15,9 @@ struct OverlayContent: Equatable {
     var sourceLanguageIdentifier: String?
     var targetLanguageIdentifier: String?
     var readingContext: WordReadingContext?
+    // A correction starts a new request but belongs to the original history entry.
+    var lookupID: UUID?
+    var historyLookup: LearningLookup?
 
     init(
         word: String,
@@ -67,7 +70,11 @@ struct OverlayContent: Equatable {
     var canViewSentence: Bool {
         if hasReadyDictionaryEntries { return true }
         if case .ready(let text, _) = primaryTranslationState, text != word { return true }
-        return primaryTranslationState != .loading && !dictionarySections.contains { $0.state == .loading }
+        return !hasPendingResults
+    }
+
+    var hasPendingResults: Bool {
+        primaryTranslationState == .loading || dictionarySections.contains { $0.state == .loading }
     }
 
     nonisolated var hasReadyDictionaryEntries: Bool {
@@ -151,7 +158,7 @@ enum OverlayPrimaryTranslationState: Equatable {
     case loading
     case ready(String, isFallback: Bool)
     case empty
-    case failed(String)
+    case failed(String, needsLanguagePack: Bool = false)
 }
 
 struct OverlayDictionarySection: Equatable, Identifiable {
@@ -1239,6 +1246,11 @@ final class AppModel: ObservableObject {
         lastOcrPosition = nil
     }
     
+    private var isTrackingOverlayMenu: Bool {
+        overlayWindowController.isTrackingMenu
+            || (paragraphWordContent != nil && paragraphWordWindowController.isTrackingMenu)
+    }
+
     private func handleMouseMoved() {
         if isTapKeptOverlayPresented {
             handleTapKeptOverlayMouseMoved(to: NSEvent.mouseLocation)
@@ -1246,12 +1258,12 @@ final class AppModel: ObservableObject {
         }
 
         debounceWorkItem?.cancel()
-        guard canFollowMouse, !overlayWindowController.isTrackingMenu else { return }
+        guard canFollowMouse, !isTrackingOverlayMenu else { return }
 
         let lookupID = activeLookupID
         let workItem = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.activeLookupID == lookupID, self.canFollowMouse else { return }
+                guard let self, self.activeLookupID == lookupID, self.canFollowMouse, !self.isTrackingOverlayMenu else { return }
                 self.continueLookup(at: NSEvent.mouseLocation)
             }
         }
@@ -1271,7 +1283,7 @@ final class AppModel: ObservableObject {
                 sourceWindowNumber: activeSelectedTextProbeRequest?.windowNumber,
                 currentWindowNumber: SelectedTextProbeRequest.externalWindowNumber(at: location),
                 isPinned: isParagraphOverlayPinned,
-                isTrackingMenu: overlayWindowController.isTrackingMenu,
+                isTrackingMenu: isTrackingOverlayMenu,
                 isReplacing: selectedTextReplacementCoordinator.isBusy
             ) else { return }
             // Never move the old interactive sentence panel over the new word.
@@ -1290,7 +1302,7 @@ final class AppModel: ObservableObject {
         startLookup(at: location)
     }
 
-    func paragraphMenuDidClose(at location: CGPoint) {
+    func overlayMenuDidClose(at location: CGPoint) {
         debounceWorkItem?.cancel()
         if isTapKeptOverlayPresented {
             // The chosen item may be outside the panel when tracking ends.
@@ -1299,7 +1311,7 @@ final class AppModel: ObservableObject {
     }
 
     func handleTapKeptOverlayMouseMoved(to location: CGPoint) {
-        guard isTapKeptOverlayPresented, !overlayWindowController.isTrackingMenu else { return }
+        guard isTapKeptOverlayPresented, !isTrackingOverlayMenu else { return }
         let shouldDismiss = TapKeptOverlayPersistencePolicy.shouldDismissOnMouseMove(
             startLocation: tapKeptOverlayMovementOrigin,
             currentLocation: location,
@@ -1682,7 +1694,7 @@ final class AppModel: ObservableObject {
                 word: candidate.text,
                 languagePair: resolveLookupLanguagePair(
                     for: candidate.text,
-                    contextText: candidate.contextText
+                    contextText: candidate.readingContext?.text ?? candidate.contextText
                 ),
                 lookupID: request.lookupID,
                 anchor: request.mouseLocation,
@@ -1742,12 +1754,49 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func changeWordSource(to identifier: String, lookupID: UUID) {
+        guard !selectedTextReplacementCoordinator.isBusy,
+              let content = wordContent(for: lookupID), content.lookupID == lookupID,
+              let history = content.historyLookup else { return }
+        let pair = LookupLanguagePairResolver.route(configured: configuredLanguagePair(), identifiedSource: identifier)
+        guard pair.sourceIdentifier != content.sourceLanguageIdentifier else { return }
+
+        let isParagraphWord = paragraphWordLookupID == lookupID
+        let newID = UUID()
+        let anchor = overlayAnchor
+        if isParagraphWord {
+            cancelParagraphWordLookup()
+            paragraphWordLookupID = newID
+        } else {
+            cancelActiveLookupWork(outcome: .superseded)
+            activeLookupID = newID
+        }
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.performWordLookup(
+                word: content.word,
+                languagePair: pair,
+                lookupID: newID,
+                anchor: anchor,
+                readingContext: content.readingContext,
+                correctingLookup: history
+            )
+        }
+        if isParagraphWord {
+            paragraphWordLookupTask = task
+        } else {
+            lookupTask = task
+        }
+    }
+
     private func performWordLookup(
         word: String,
         languagePair: LookupLanguagePair,
         lookupID: UUID,
         anchor: CGPoint,
-        readingContext: WordReadingContext? = nil
+        readingContext: WordReadingContext? = nil,
+        correctingLookup: LearningLookup? = nil
     ) async {
         guard !Task.isCancelled, activeLookupID == lookupID || paragraphWordLookupID == lookupID else { return }
         let performance = lookupPerformanceContext(for: lookupID)
@@ -1764,7 +1813,7 @@ final class AppModel: ObservableObject {
             )
         }
 
-        if settings.copyWord {
+        if settings.copyWord, correctingLookup == nil {
             let pasteboard = NSPasteboard.general
             pasteboard.clearContents()
             pasteboard.setString(word, forType: .string)
@@ -1778,20 +1827,29 @@ final class AppModel: ObservableObject {
             languagePair: languagePair
         )
         initialContent.readingContext = readingContext
+        initialContent.lookupID = lookupID
+        let history = correctingLookup ?? LearningLookup()
+        initialContent.historyLookup = history
         if paragraphWordLookupID == lookupID {
             paragraphWordContent = initialContent
-            paragraphWordWindowController.show(at: anchor)
-            paragraphWordWindowController.setInteractive(true, requestsKeyboardFocus: false)
+            if correctingLookup != nil {
+                paragraphWordWindowController.refreshLayoutIfNeeded()
+            } else {
+                paragraphWordWindowController.show(at: anchor)
+                paragraphWordWindowController.setInteractive(true, requestsKeyboardFocus: false)
+            }
         } else {
             updateOverlay(state: .result(initialContent), anchor: anchor)
         }
 
         await LearningLookupPersistenceCoordinator.run(
             recordLookup: { [learningService] in
+                guard correctingLookup == nil else { return }
                 performance?.begin(.learningRecord)
                 await learningService.recordLookup(
                     word: word,
-                    sourceLanguageIdentifier: languagePair.sourceIdentifier
+                    sourceLanguageIdentifier: languagePair.sourceIdentifier,
+                    lookup: history
                 )
                 performance?.end(.learningRecord, outcome: .succeeded)
             },
@@ -1838,6 +1896,23 @@ final class AppModel: ObservableObject {
                             )
                         }
                     }
+
+                    // A reader can leave as soon as one source shows the corrected meaning.
+                    // Save it while other sources load. The normal final commit fills in the rest.
+                    if let correctingLookup {
+                        for await _ in group {
+                            guard !Task.isCancelled, let content = self.wordContent(for: lookupID),
+                                  content.hasPendingResults else { break }
+                            guard let definition = Self.learningDefinitionText(from: content) else { continue }
+                            await self.learningService.updateDefinition(
+                                word: word,
+                                definitionText: definition,
+                                lookup: correctingLookup,
+                                correctedSourceLanguageIdentifier: languagePair.sourceIdentifier
+                            )
+                            break
+                        }
+                    }
                 }
             },
             isCurrent: { [weak self] in
@@ -1859,7 +1934,9 @@ final class AppModel: ObservableObject {
                 performance?.begin(.learningDefinition)
                 _ = await learningService.updateDefinition(
                     word: commit.word,
-                    definitionText: commit.definitionText
+                    definitionText: commit.definitionText,
+                    lookup: history,
+                    correctedSourceLanguageIdentifier: correctingLookup == nil ? nil : languagePair.sourceIdentifier
                 )
                 performance?.end(.learningDefinition, outcome: .succeeded)
             }
@@ -2359,7 +2436,7 @@ final class AppModel: ObservableObject {
         if #available(macOS 15.0, *) {
             let status = await refreshLanguageAvailabilityStatus(for: languagePair)
             guard status == .installed else {
-                return .failed(message(for: status))
+                return .failed(message(for: status, pair: languagePair), needsLanguagePack: status == .supported)
             }
 
             do {
@@ -2458,12 +2535,13 @@ final class AppModel: ObservableObject {
     }
 
     func returnToWord() {
-        guard case .paragraphResult(let content) = overlayState, let word = content.contextWord else { return }
+        guard case .paragraphResult(let content) = overlayState, var word = content.contextWord else { return }
         cancelActiveLookupWork()
         clearParagraphSourceRegion()
         isParagraphOverlayPinned = false
         activeLookupMode = .word
         activeLookupID = UUID()
+        if word.lookupID != nil { word.lookupID = activeLookupID }
         overlayWindowController.hideWindowOnly()
         startMouseTracking()
         keepOverlayAfterTap()
@@ -3255,7 +3333,7 @@ final class AppModel: ObservableObject {
             let strategy = settings.appleTranslationStrategy
             let status = await refreshLanguageAvailabilityStatus(for: languagePair, strategy: strategy)
             guard status == .installed else {
-                return .failed(message(for: status))
+                return .failed(message(for: status, pair: languagePair))
             }
 
             do {
@@ -4139,7 +4217,14 @@ final class AppModel: ObservableObject {
         return CachedLanguageAvailabilityStatus(systemStatus)
     }
 
-    private func message(for status: CachedLanguageAvailabilityStatus) -> String {
+    private func message(for status: CachedLanguageAvailabilityStatus, pair: LookupLanguagePair? = nil) -> String {
+        if let pair, status != .installed {
+            let source = TranslationLanguages.localizedName(for: pair.sourceIdentifier)
+            let target = TranslationLanguages.localizedName(for: pair.targetIdentifier)
+            return status == .supported
+                ? L("Translation from %@ to %@ requires a language pack.", source, target)
+                : L("Translation from %@ to %@ is not supported.", source, target)
+        }
         switch status {
         case .installed:
             return ""
@@ -4734,7 +4819,7 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func handleOverlayEscapeKey(_ event: NSEvent) -> Bool {
-        guard !isParagraphRegionInteractionActive, !overlayWindowController.isTrackingMenu else { return false }
+        guard !isParagraphRegionInteractionActive, !isTrackingOverlayMenu else { return false }
         guard OverlayEscapeDismissalPolicy.shouldDismiss(
             keyCode: event.keyCode,
             isParagraphOverlayPresented: isSentenceTranslationPresented,
@@ -4785,7 +4870,7 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func handleParagraphOutsideMouseDown(at location: CGPoint) -> Bool {
-        guard !overlayWindowController.isTrackingMenu else { return false }
+        guard !isTrackingOverlayMenu else { return false }
         if isWaitingForSelectedTextReplacementModifiers {
             let isInsideProtectedFrame: Bool = [
                 overlayWindowController.visibleFrame,

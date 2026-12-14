@@ -640,6 +640,13 @@ struct SentenceTranslationPresentationModePickerRow: View {
 }
 
 enum TranslationLanguages {
+    static func localizedName(for identifier: String) -> String {
+        let language = LocalizationManager.shared.currentLanguage.localeIdentifier
+            ?? Bundle.main.preferredLocalizations.first
+        let locale = language.map { Locale(identifier: $0) } ?? .current
+        return locale.localizedString(forIdentifier: identifier) ?? identifier
+    }
+
     static let common: [(id: String, name: String)] = [
         ("zh-Hans", "简体中文"),
         ("zh-Hant", "繁體中文"),

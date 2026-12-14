@@ -291,6 +291,84 @@ final class LearningServicePaginationTests: XCTestCase {
         XCTAssertEqual(result, .unchanged)
     }
 
+    func testCorrectedLookupUpdatesLanguageAndDefinitionWithoutAnotherLookup() async throws {
+        let context = try makeModelContext()
+        let service = LearningService(modelContext: context)
+        let original = LearningLookup()
+        await service.recordLookup(word: "corner", definitionText: "角落", sourceLanguageIdentifier: "fr", lookup: original)
+        let record = try XCTUnwrap(context.fetch(FetchDescriptor<WordRecord>()).first)
+        let lookupDate = record.lastLookupDate
+        let reviewDate = record.nextReviewDate
+
+        // Opening a different word in a sentence must not invalidate this card.
+        await service.recordLookup(word: "vertices", sourceLanguageIdentifier: "en", lookup: LearningLookup())
+        let result = await service.updateDefinition(
+            word: " Corner ", definitionText: "角落", lookup: original, correctedSourceLanguageIdentifier: "en"
+        )
+        XCTAssertEqual(result, .updated)
+        XCTAssertEqual(record.sourceLanguageIdentifier, "en")
+        let updated = await service.updateDefinition(
+            word: "corner", definitionText: "拐角", lookup: original, correctedSourceLanguageIdentifier: "en"
+        )
+        XCTAssertEqual(updated, .updated)
+        XCTAssertEqual(record.definitionText, "拐角")
+        XCTAssertEqual(record.lookupCount, 1)
+        XCTAssertEqual(record.lastLookupDate, lookupDate)
+        XCTAssertEqual(record.nextReviewDate, reviewDate)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<WordRecord>()), 2)
+    }
+
+    func testCorrectionIgnoresNewerLookupAndClearedHistory() async throws {
+        let context = try makeModelContext()
+        let service = LearningService(modelContext: context)
+        let first = LearningLookup()
+        let latest = LearningLookup()
+        await service.recordLookup(word: "pain", sourceLanguageIdentifier: "en", lookup: first)
+        await service.recordLookup(word: "pain", definitionText: "面包", sourceLanguageIdentifier: "fr", lookup: latest)
+
+        let stale = await service.updateDefinition(
+            word: "pain", definitionText: "疼痛", lookup: first, correctedSourceLanguageIdentifier: "en"
+        )
+        XCTAssertEqual(stale, .unchanged)
+        let record = try XCTUnwrap(context.fetch(FetchDescriptor<WordRecord>()).first)
+        XCTAssertEqual(record.lookupCount, 2)
+        XCTAssertEqual(record.sourceLanguageIdentifier, "fr")
+        XCTAssertEqual(record.definitionText, "面包")
+
+        _ = await service.clearAllData()
+        let deleted = await service.updateDefinition(
+            word: "pain", definitionText: "疼痛", lookup: latest, correctedSourceLanguageIdentifier: "en"
+        )
+        XCTAssertEqual(deleted, .unchanged)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<WordRecord>()), 0)
+        await service.updateDefinition(word: "pain", definitionText: "面包")
+        let recreated = await service.updateDefinition(
+            word: "pain", definitionText: "疼痛", lookup: latest, correctedSourceLanguageIdentifier: "en"
+        )
+        XCTAssertEqual(recreated, .unchanged)
+    }
+
+    func testCorrectionRequiresDefinitionAndEnabledRecording() async throws {
+        let context = try makeModelContext()
+        var enabled = true
+        let service = LearningService(modelContext: context, isRecordingEnabled: { enabled })
+        let original = LearningLookup()
+        await service.recordLookup(word: "gift", definitionText: "毒药", sourceLanguageIdentifier: "de", lookup: original)
+
+        let empty = await service.updateDefinition(
+            word: "gift", definitionText: "  ", lookup: original, correctedSourceLanguageIdentifier: "en"
+        )
+        XCTAssertEqual(empty, .unchanged)
+        enabled = false
+        let disabled = await service.updateDefinition(
+            word: "gift", definitionText: "礼物", lookup: original, correctedSourceLanguageIdentifier: "en"
+        )
+        XCTAssertEqual(disabled, .unchanged)
+        let record = try XCTUnwrap(context.fetch(FetchDescriptor<WordRecord>()).first)
+        XCTAssertEqual(record.definitionText, "毒药")
+        XCTAssertEqual(record.sourceLanguageIdentifier, "de")
+    }
+
     func testDisablingRecordingPreventsNewLookupsAndLateDefinitionUpdates() async throws {
         let context = try makeModelContext()
         var isRecordingEnabled = true
