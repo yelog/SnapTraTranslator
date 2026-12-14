@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import OSLog
 import SwiftUI
 import SwiftData
 import Translation
@@ -67,7 +68,7 @@ struct OverlayContent: Equatable {
         }
     }
 
-    var canViewSentence: Bool {
+    var canViewContext: Bool {
         if hasReadyDictionaryEntries { return true }
         if case .ready(let text, _) = primaryTranslationState, text != word { return true }
         return !hasPendingResults
@@ -197,7 +198,10 @@ enum ParagraphWordOrigin {
 struct ParagraphOverlayContent: Equatable {
     var originalText: String? {
         didSet {
-            if oldValue != originalText { ocrStructure = nil }
+            if oldValue != originalText {
+                ocrStructure = nil
+                readingContext = nil
+            }
         }
     }
     var ocrStructure: ParagraphTextStructure?
@@ -217,8 +221,16 @@ struct ParagraphOverlayContent: Equatable {
     var pendingImage: PendingImageTranslation?
     var entryReason: ManualEntryReason = .noText
     var contextWord: OverlayContent?
-    var contextRecipients: [String] = []
+    var readingContext: WordReadingContext?
+    var isExpandingContext = false
     var showsOriginalForReview = false
+
+    var isEditingContext: Bool { contextWord != nil && isManualInputFallback }
+    var isContextFragment: Bool {
+        guard let readingContext else { return false }
+        // A list item whose continuation could not be checked is still uncertain.
+        return readingContext.isFragment || readingContext.needsExpansion
+    }
 
     var isEditingUntranslatedText: Bool {
         isManualInputFallback && sourceLanguageIdentifier == nil && requestedResults.isEmpty
@@ -636,7 +648,7 @@ final class AppModel: ObservableObject {
     private let selectedTextReplacementService: SelectedTextReplacementService
     private let dictionaryService = DictionaryService()
     private let speechService = SpeechService()
-    private let sentenceTranslationService = SentenceTranslationService()
+    private let sentenceTranslationService: SentenceTranslationService
     private let imageTranslationService = ImageTranslationService()
     private let lookupPerformanceReporter: any LookupPerformanceReporting = LookupPerformanceReporter()
     let dictionaryDownload: DictionaryDownloadManager
@@ -753,9 +765,11 @@ final class AppModel: ObservableObject {
         settings: SettingsStore,
         permissions: PermissionManager? = nil,
         modelContext: ModelContext,
-        favoritesInMemory: Bool = true
+        favoritesInMemory: Bool = true,
+        sentenceTranslationService: SentenceTranslationService? = nil
     ) {
         self.favoritesInMemory = favoritesInMemory
+        self.sentenceTranslationService = sentenceTranslationService ?? SentenceTranslationService()
         let resolvedPermissions = permissions ?? PermissionManager()
         self.settings = settings
         self.permissions = resolvedPermissions
@@ -1013,7 +1027,7 @@ final class AppModel: ObservableObject {
             guard let content else { return }
             speakOverlayText(content.word, kind: kind, languageIdentifier: content.sourceLanguageIdentifier)
         case .sentence:
-            guard case .paragraphResult(let content) = overlayState, content.contextRecipients.isEmpty,
+            guard case .paragraphResult(let content) = overlayState, !content.isExpandingContext, !content.isEditingContext,
                   let originalText = content.originalText else { return }
             speakOverlayText(
                 originalText, kind: kind, languageIdentifier: content.sourceLanguageIdentifier,
@@ -1118,6 +1132,7 @@ final class AppModel: ObservableObject {
     func beginManualParagraphRegionSelection() {
         guard !selectedTextReplacementCoordinator.isBusy else { return }
         guard isParagraphOverlayPresented else { return }
+        if case .paragraphResult(let content) = overlayState, content.isExpandingContext { return }
         beginManualParagraphRegionSelection(restoresOverlayOnCancel: true)
     }
 
@@ -1214,7 +1229,7 @@ final class AppModel: ObservableObject {
     }
     
     private func startMouseTracking() {
-        guard globalMouseMonitor == nil else { return }
+        guard !ProcessInfo.isRunningTests, globalMouseMonitor == nil else { return }
 
         // AppKit delivers monitor callbacks on the main thread. Handle the
         // event before the menu's tracking loop can end and restore dismissal.
@@ -1632,7 +1647,9 @@ final class AppModel: ObservableObject {
                         line: selected.contextText,
                         token: selected.contextRange,
                         sourceRect: selected.contextBounds.map { screenRect(for: $0, in: capture.region.rect) },
-                        clipped: selected.contextBounds.map { $0.minX < 0.01 || $0.maxX > 0.99 } ?? false
+                        wordRect: screenRect(for: selected.boundingBox, in: capture.region.rect),
+                        leadingClipped: selected.contextBounds.map { $0.minX < 0.01 } ?? false,
+                        trailingClipped: selected.contextBounds.map { $0.maxX > 0.99 } ?? false
                     ),
                     captureRect: capture.region.rect,
                     wordBoxes: wordBoxes
@@ -2508,12 +2525,35 @@ final class AppModel: ObservableObject {
             beginManualParagraphRegionSelection(restoresOverlayOnCancel: true)
             return
         }
-        guard word.canViewSentence else { return }
+        guard word.canViewContext else { return }
         if let rect = context.sourceRect { setParagraphSourceRegion(rect, selectionMode: .manualRegion) }
-        presentWordContext(word.readingSnapshot, text: context.text)
+        presentWordContext(word.readingSnapshot, text: context.text) { [weak self] previous in
+            guard let self, self.permissions.status.screenRecording, let rect = previous.wordRect,
+                  let capture = await self.captureService.captureContext(around: rect),
+                  !Task.isCancelled else { return nil }
+            do {
+                return try await self.ocrService.recognizeWordContext(
+                    in: capture.image,
+                    captureRect: capture.region.rect,
+                    language: word.sourceLanguageIdentifier ?? self.settings.sourceLanguage,
+                    word: word.word,
+                    previous: previous
+                )
+            } catch is CancellationError {
+                return nil
+            } catch {
+                Logger(subsystem: Bundle.main.bundleIdentifier ?? "SnapTraTranslator", category: "OCR")
+                    .error("Context recognition failed; keeping the original excerpt (code=\((error as NSError).code))")
+                return nil
+            }
+        }
     }
 
-    func presentWordContext(_ word: OverlayContent, text: String) {
+    func presentWordContext(
+        _ word: OverlayContent,
+        text: String,
+        expand: ((WordReadingContext) async -> WordReadingContext?)? = nil
+    ) {
         stopMouseTracking()
         cancelActiveLookupWork()
         clearSelectedTextReplacementSession()
@@ -2528,10 +2568,49 @@ final class AppModel: ObservableObject {
             sourceLanguageIdentifier: pair.sourceIdentifier, selectedTargetLanguageIdentifier: pair.targetIdentifier
         )
         content.contextWord = word
+        if let context = word.readingContext, context.text == text {
+            content.readingContext = context
+        } else if let reviewed = WordReadingContext.reviewed(
+            word: word.word, text: text, previous: word.readingContext, sourceRect: activeParagraphRect
+        ) {
+            content.readingContext = reviewed
+            // Returning from a reselected region should retain the corrected excerpt on the word card.
+            if activeParagraphRect != nil { content.contextWord?.readingContext = reviewed }
+        }
         content.showsOriginalForReview = true
         overlayWindowController.hideWindowOnly()
-        overlayState = .paragraphResult(content)
-        submitParagraphOriginalText()
+        guard let expand, let context = content.readingContext, context.needsExpansion else {
+            overlayState = .paragraphResult(content)
+            submitParagraphOriginalText()
+            return
+        }
+
+        // Only an explicit request from the word card can broaden the capture.
+        // Manual selections and edits must remain exactly as the user reviewed them.
+        let lookupID = UUID()
+        activeLookupID = lookupID
+        content.isExpandingContext = true
+        updateOverlay(state: .paragraphResult(content), anchor: overlayAnchor)
+        lookupTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let expanded = await expand(context)
+            guard let self, !Task.isCancelled, self.activeLookupID == lookupID,
+                  case .paragraphResult(var preview) = self.overlayState, preview.isExpandingContext else { return }
+            if let expanded {
+                preview.originalText = expanded.text
+                preview.readingContext = expanded
+                preview.contextWord?.readingContext = expanded
+                let pair = self.resolveParagraphLanguagePair(for: expanded.text)
+                preview.sourceLanguageIdentifier = pair.sourceIdentifier
+                preview.selectedTargetLanguageIdentifier = pair.targetIdentifier
+                if let rect = expanded.sourceRect {
+                    self.setParagraphSourceRegion(rect, selectionMode: .manualRegion)
+                }
+            }
+            preview.isExpandingContext = false
+            self.overlayState = .paragraphResult(preview)
+            self.submitParagraphOriginalText()
+        }
     }
 
     func returnToWord() {
@@ -2556,7 +2635,8 @@ final class AppModel: ObservableObject {
     }
 
     func editReviewedOriginal() {
-        guard !selectedTextReplacementCoordinator.isBusy, case .paragraphResult = overlayState else { return }
+        guard !selectedTextReplacementCoordinator.isBusy, case .paragraphResult(let content) = overlayState,
+              !content.isExpandingContext else { return }
         stopMouseTracking()
         isTapKeptOverlayPresented = false
         isParagraphOverlayPinned = true
@@ -2568,22 +2648,10 @@ final class AppModel: ObservableObject {
         refreshParagraphOverlayLayoutImmediately()
     }
 
-    func confirmContextTranslation(_ preview: ParagraphOverlayContent) {
-        guard !isParagraphRegionInteractionActive, case .paragraphResult(let current) = overlayState, current == preview,
-              !preview.contextRecipients.isEmpty, let text = preview.originalText,
-              let source = preview.sourceLanguageIdentifier, let target = preview.selectedTargetLanguageIdentifier else { return }
-        translateCurrentParagraphOriginal(
-            originalText: text,
-            ocrStructure: nil,
-            languagePair: .fixed(sourceIdentifier: source, targetIdentifier: target),
-            selectedTargetLanguageIdentifier: target,
-            approvedRecipients: preview.contextRecipients
-        )
-    }
-
     func translateParagraphOriginal(to targetIdentifier: String) {
         guard !selectedTextReplacementCoordinator.isBusy else { return }
-        guard case .paragraphResult(let content) = overlayState,
+        guard case .paragraphResult(let content) = overlayState, !content.isExpandingContext,
+              !content.isEditingContext,
               content.selectedTargetLanguageIdentifier != targetIdentifier,
               let sourceIdentifier = content.sourceLanguageIdentifier,
               let originalText = content.originalText?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -2606,6 +2674,7 @@ final class AppModel: ObservableObject {
 
     func updateParagraphOriginalText(_ text: String) {
         guard !selectedTextReplacementCoordinator.isBusy, case .paragraphResult(let previous) = overlayState,
+              !previous.isExpandingContext,
               previous.originalText != text else { return }
         if !previous.isManualTextEntry && !previous.isEditingUntranslatedText {
             cancelActiveLookupWork()
@@ -2619,7 +2688,6 @@ final class AppModel: ObservableObject {
             content.isRetranslating = false
             content.primarySourceType = nil
             content.serviceResults = []
-            content.contextRecipients = []
             content.sourceLanguageIdentifier = nil
             content.selectedTargetLanguageIdentifier = nil
             content.languageOptions = []
@@ -2852,7 +2920,7 @@ final class AppModel: ObservableObject {
 
     func submitParagraphOriginalText() {
         guard !selectedTextReplacementCoordinator.isBusy else { return }
-        guard case .paragraphResult(let content) = overlayState,
+        guard case .paragraphResult(let content) = overlayState, !content.isExpandingContext,
               let originalText = content.originalText?.trimmingCharacters(in: .whitespacesAndNewlines),
               !originalText.isEmpty else {
             return
@@ -2881,10 +2949,9 @@ final class AppModel: ObservableObject {
         originalText: String,
         ocrStructure: ParagraphTextStructure?,
         languagePair: LookupLanguagePair,
-        selectedTargetLanguageIdentifier: String,
-        approvedRecipients: [String] = []
+        selectedTargetLanguageIdentifier: String
     ) {
-        guard !selectedTextReplacementCoordinator.isBusy, case .paragraphResult(let previous) = overlayState else { return }
+        guard !selectedTextReplacementCoordinator.isBusy, case .paragraphResult = overlayState else { return }
         let originalText = originalText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !originalText.isEmpty else { return }
 
@@ -2896,13 +2963,16 @@ final class AppModel: ObservableObject {
         let lookupID = UUID()
         activeLookupID = lookupID
         let anchor = overlayAnchor
-        let configured = settings.initialSentenceTranslationSources
-        let recipients = previous.contextWord == nil ? [] : configured.filter { !$0.isNative }.map { settings.sentenceDestination($0.type) }
-        let needsConsent = !recipients.isEmpty && recipients != approvedRecipients
-        let sources = needsConsent ? [] : configured
+        let sources = settings.initialSentenceTranslationSources
+        let destinations = sources.filter { !$0.isNative }.map { settings.sentenceDestination($0.type) }
         updateParagraphOverlayContentIgnoringLookup(anchor: anchor) { content in
-            content.contextRecipients = needsConsent ? recipients : []
-            if content.contextWord != nil {
+            content.originalText = originalText
+            if let word = content.contextWord {
+                if content.isManualInputFallback && content.readingContext == nil {
+                    content.readingContext = WordReadingContext.reviewed(
+                        word: word.word, text: originalText, previous: word.readingContext, sourceRect: activeParagraphRect
+                    )
+                }
                 content.isManualInputFallback = false
                 content.showsOriginalForReview = true
             }
@@ -2911,7 +2981,6 @@ final class AppModel: ObservableObject {
             content.showsNativeTranslation = sources.contains(where: \.isNative)
             content.isRetranslating = content.showsNativeTranslation
             content.serviceResults = sources.filter { !$0.isNative }.map { makeServiceTranslationResult(for: $0) }
-            content.originalText = originalText
             content.ocrStructure = ocrStructure
             content.isManualTextEntry = false
             content.sourceLanguageIdentifier = languagePair.sourceIdentifier
@@ -2919,7 +2988,6 @@ final class AppModel: ObservableObject {
             content.languageOptions = paragraphLanguageOptions(for: languagePair)
         }
 
-        guard !needsConsent else { return }
         paragraphTranslationTask = Task { [weak self] in
             await self?.performSentenceTranslations(
                 originalText: originalText,
@@ -2928,7 +2996,7 @@ final class AppModel: ObservableObject {
                 sources: sources,
                 lookupID: lookupID,
                 anchor: anchor,
-                approvedRecipients: recipients
+                expectedDestinations: destinations
             )
         }
     }
@@ -2987,7 +3055,7 @@ final class AppModel: ObservableObject {
                 sources: [source],
                 lookupID: lookupID,
                 anchor: anchor,
-                approvedRecipients: [destination]
+                expectedDestinations: [destination]
             )
         }
         return true
@@ -3022,7 +3090,7 @@ final class AppModel: ObservableObject {
         sources: [SentenceTranslationSource],
         lookupID: UUID,
         anchor: CGPoint,
-        approvedRecipients: [String] = []
+        expectedDestinations: [String] = []
     ) async {
         guard !sources.isEmpty, !Task.isCancelled, activeLookupID == lookupID else { return }
         let text = ocrStructure?.renderedText ?? originalText
@@ -3034,7 +3102,7 @@ final class AppModel: ObservableObject {
             enabledServices: SentenceTranslationServiceSelection.enabledThirdPartyServices(in: sources),
             lookupID: lookupID,
             anchor: anchor,
-            approvedRecipients: approvedRecipients
+            expectedDestinations: expectedDestinations
         )
         if SentenceTranslationServiceSelection.isNativeTranslationEnabled(in: sources) {
             let state = await loadSentenceTranslationState(
@@ -3076,14 +3144,14 @@ final class AppModel: ObservableObject {
         enabledServices: [SentenceTranslationSource],
         lookupID: UUID,
         anchor: CGPoint,
-        approvedRecipients: [String]
+        expectedDestinations: [String]
     ) async {
         guard !enabledServices.isEmpty, !Task.isCancelled, activeLookupID == lookupID else { return }
 
         await withTaskGroup(of: (SentenceTranslationSource.SourceType, TranslationResultState, TimeInterval).self) { group in
             for service in enabledServices {
                 guard settings.availableSentenceSources.contains(service),
-                      approvedRecipients.isEmpty || approvedRecipients.contains(settings.sentenceDestination(service.type)) else {
+                      expectedDestinations.isEmpty || expectedDestinations.contains(settings.sentenceDestination(service.type)) else {
                     updateSentenceServiceTranslationResult(
                         sourceType: service.type,
                         state: .failed(L("Translation settings changed. Please try again.")),
@@ -4768,6 +4836,7 @@ final class AppModel: ObservableObject {
     }
 
     private func syncOverlayDismissalMonitoring() {
+        guard !ProcessInfo.isRunningTests else { return }
         if OverlayEscapeDismissalPolicy.shouldMonitor(
             isParagraphOverlayPresented: isSentenceTranslationPresented,
             isTapKeptOverlayPresented: isTapKeptOverlayPresented

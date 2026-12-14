@@ -15,7 +15,7 @@ extension ServiceTranslationResult {
 
 extension ParagraphOverlayContent {
     var canRequestComparison: Bool {
-        contextRecipients.isEmpty && !isManualTextEntry && pendingImage == nil
+        !isExpandingContext && !isEditingContext && !isManualTextEntry && pendingImage == nil
             && sourceLanguageIdentifier != nil && selectedTargetLanguageIdentifier != nil
             && !(originalText ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }

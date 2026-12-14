@@ -4,8 +4,9 @@ import QuartzCore
 import SwiftUI
 
 private final class OverlayPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
+    // A hosted test can render an editable card without taking focus from the user's app.
+    override var canBecomeKey: Bool { !ProcessInfo.isRunningTests }
+    override var canBecomeMain: Bool { !ProcessInfo.isRunningTests }
 }
 
 private final class ManualRegionSelectionPanel: NSPanel {
@@ -1237,7 +1238,7 @@ struct ParagraphOverlayLayout {
         return CGSize(width: insetScreenFrame.width, height: heightLimit)
     }
 
-    func frame(for measuredSize: CGSize, manualTopLeft: CGPoint? = nil) -> CGRect {
+    func frame(for measuredSize: CGSize, manualTopLeft: CGPoint? = nil, centersOnAnchor: Bool = false) -> CGRect {
         let limit = maxPanelSize
         let size = CGSize(
             width: min(ceil(measuredSize.width), limit.width),
@@ -1253,7 +1254,7 @@ struct ParagraphOverlayLayout {
             origin = CGPoint(x: x, y: sourceRect.maxY - size.height)
         } else {
             origin = CGPoint(
-                x: sourceRect?.minX ?? (anchor.x + 12),
+                x: centersOnAnchor ? anchor.x - size.width / 2 : (sourceRect?.minX ?? (anchor.x + 12)),
                 y: placesBelow ? sourceBottom - Self.gap - size.height : sourceTop + Self.gap
             )
         }
@@ -1500,7 +1501,7 @@ final class OverlayWindowController: NSWindowController {
     /// 设置窗口是否接受鼠标事件
     func setInteractive(_ interactive: Bool, requestsKeyboardFocus: Bool = true) {
         window?.ignoresMouseEvents = !interactive
-        if interactive, requestsKeyboardFocus {
+        if interactive, requestsKeyboardFocus, window?.canBecomeKey == true {
             window?.makeKey()
         }
     }
@@ -1585,7 +1586,7 @@ final class OverlayWindowController: NSWindowController {
             )
         }
         onOrderedFront?()
-        if makeKey {
+        if makeKey, window.canBecomeKey {
             window.makeKey()
         }
     }
@@ -1824,7 +1825,14 @@ final class OverlayWindowController: NSWindowController {
         let manualTopLeft = popupResizeStart.map { CGPoint(x: $0.frame.minX, y: $0.frame.maxY) } ?? manualOrigin.map {
             CGPoint(x: $0.x, y: $0.y + (window?.frame.height ?? 0))
         }
-        let frame = layout.frame(for: measuredSize, manualTopLeft: manualTopLeft)
+        // Expanding a line can move its left edge far away from the original word.
+        let centersOnAnchor: Bool
+        if case .paragraphResult(let content) = model.overlayState {
+            centersOnAnchor = content.contextWord != nil
+        } else {
+            centersOnAnchor = false
+        }
+        let frame = layout.frame(for: measuredSize, manualTopLeft: manualTopLeft, centersOnAnchor: centersOnAnchor)
         if manualOrigin != nil {
             manualOrigin = frame.origin
         }

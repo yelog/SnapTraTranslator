@@ -30,9 +30,13 @@ struct Snap_TranslateApp: App {
     }
 }
 
+extension ProcessInfo {
+    nonisolated static let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private static let logger = Logger(subsystem: "com.yelog.SnapTra-Translator", category: "AppDelegate")
-    private let isRunningTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    private let isRunningTests = ProcessInfo.isRunningTests
     private let modelContainer: ModelContainer
     private let modelContainerDidFallBackToMemory: Bool
     private var backgroundActivityToken: NSObjectProtocol?

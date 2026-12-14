@@ -198,8 +198,8 @@ struct WordFavoriteButton: View {
     }
 }
 
-/// This action sits next to the exact excerpt being reviewed. The bookmark
-/// on the word card itself continues to save the word without context.
+/// The context toolbar saves the reviewed excerpt. The word card still
+/// saves just the word unless the user explicitly includes its example.
 struct FavoriteExcerptButton: View {
     @ObservedObject var favorites: WordFavoriteStore
     let word: OverlayContent
@@ -221,14 +221,15 @@ struct FavoriteExcerptButton: View {
                     )
                 }
             } label: {
-                ViewThatFits(in: .horizontal) {
-                    Label(title, systemImage: saved ? "bookmark.fill" : "bookmark")
-                        .fixedSize()
-                    Image(systemName: saved ? "bookmark.fill" : "bookmark")
-                }
+                Image(systemName: saved ? "bookmark.fill" : "bookmark")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(saved ? Color.accentColor : Color.secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.link)
+            .buttonStyle(.plain)
             .accessibilityLabel(title)
+            .accessibilityIdentifier("favoriteContextExcerpt")
             .help(favorites.errorMessage ?? title)
         }
     }

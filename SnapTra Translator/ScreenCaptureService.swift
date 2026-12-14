@@ -77,6 +77,16 @@ final class ScreenCaptureService {
         }
     }
 
+    /// Revisit just the band around the original hit, even if the pointer has moved onto the card.
+    func captureContext(around wordRect: CGRect) async -> (image: CGImage, region: CaptureRegion)? {
+        let center = CGPoint(x: wordRect.midX, y: wordRect.midY)
+        guard let screen = screen(containing: center) else { return nil }
+        let width = min(screen.frame.width, captureSize.width * 3)
+        let height = min(320, max(captureSize.height, wordRect.height * 12))
+        let x = min(max(center.x - width / 2, screen.frame.minX), screen.frame.maxX - width)
+        return await capture(rect: CGRect(x: x, y: center.y - height / 2, width: width, height: height))
+    }
+
     func captureCurrentDisplay(at mouseLocation: CGPoint) async -> (image: CGImage, region: CaptureRegion)? {
         guard let screen = screen(containing: mouseLocation) else {
             Self.logger.error("Display capture failed: no screen contains cursor")

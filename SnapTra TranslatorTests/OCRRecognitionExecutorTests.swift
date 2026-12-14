@@ -387,6 +387,164 @@ final class OCRRecognitionExecutorTests: XCTestCase {
     }
 }
 
+@MainActor
+final class WordReadingContextTests: XCTestCase {
+    private let capture = CGRect(x: -900, y: 120, width: 1000, height: 200)
+    private let location = CGRect(x: -400, y: 220, width: 50, height: 16)
+
+    private func line(_ text: String, y: CGFloat = 0.5, x: CGFloat = 0.05, width: CGFloat = 0.8) -> RecognizedTextLine {
+        RecognizedTextLine(text: text, boundingBox: CGRect(x: x, y: y, width: width, height: 0.08))
+    }
+
+    private func hit(_ word: String, in row: RecognizedTextLine, x: CGFloat = 0.5) -> RecognizedWord {
+        RecognizedWord(
+            text: word, boundingBox: CGRect(x: x, y: row.boundingBox.minY, width: 0.05, height: 0.08),
+            contextText: row.text, contextRange: (row.text as NSString).range(of: word, options: .backwards),
+            contextBounds: row.boundingBox
+        )
+    }
+
+    func testExpansionRestoresUnpunctuatedListItemWithoutIncludingNextBullet() throws {
+        let fragment = "all machines: text, pictures and speech, with llama.cpp b11960 in the LU"
+        let previous = try XCTUnwrap(WordReadingContext(
+            word: "speech", line: fragment, token: (fragment as NSString).range(of: "speech"),
+            wordRect: location, leadingClipped: true, trailingClipped: true
+        ))
+        XCTAssertTrue(previous.isLeadingTruncated && previous.isTrailingTruncated)
+        XCTAssertTrue(previous.needsExpansion)
+        let item = line("• Liquid LFM3 for sm" + fragment + " Engine")
+        let other = line("• Group chat with speech", y: 0.38)
+        let context = try XCTUnwrap(WordReadingContext.expanded(
+            word: "speech", previous: previous, lines: [other, item],
+            words: [hit("speech", in: other), hit("speech", in: item)], captureRect: capture
+        ))
+        XCTAssertEqual(context.text, item.text)
+        XCTAssertEqual((context.text as NSString).substring(with: context.hit), "speech")
+        XCTAssertEqual(context.wordRect, location)
+        let source = try XCTUnwrap(context.sourceRect)
+        XCTAssertEqual(source.origin, CGPoint(x: -850, y: 220))
+        XCTAssertEqual(source.width, 800, accuracy: 0.01)
+        XCTAssertEqual(source.height, 16, accuracy: 0.01)
+        XCTAssertFalse(context.isFragment || context.needsExpansion)
+        XCTAssertFalse(context.isLeadingTruncated || context.isTrailingTruncated)
+    }
+
+    func testExpansionJoinsStaggeredRowIncludingDetachedBulletButStopsAtColumnGap() throws {
+        let right = line("and speech", y: 0.5025, x: 0.33, width: 0.23)
+        let token = hit("speech", in: right)
+        let previous = try XCTUnwrap(WordReadingContext(
+            word: token.text, line: right.text, token: token.contextRange, wordRect: location
+        ))
+        let context = try XCTUnwrap(WordReadingContext.expanded(
+            word: token.text, previous: previous, lines: [
+                right, line("Other column", x: 0.58, width: 0.25),
+                line("•", x: 0.05, width: 0.01), line("Text, pictures", x: 0.07, width: 0.25),
+                line("• Next item", y: 0.38),
+            ], words: [token], captureRect: capture
+        ))
+        XCTAssertEqual(context.text, "• Text, pictures and speech")
+        XCTAssertFalse(context.isFragment)
+    }
+
+    func testInitialListItemCanBeCompleteButStillCheckForWrappedLines() throws {
+        let item = line("1.   New speech synthesis")
+        let continuation = line("for small devices", y: 0.38, x: 0.08, width: 0.3)
+        let token = hit("speech", in: item)
+        let previous = try XCTUnwrap(WordReadingContext(
+            word: token.text, line: item.text, token: token.contextRange, wordRect: location
+        ))
+        XCTAssertFalse(previous.isFragment)
+        XCTAssertTrue(previous.needsExpansion)
+        let context = try XCTUnwrap(WordReadingContext.expanded(
+            word: token.text, previous: previous, lines: [item, continuation, line("2. More updates", y: 0.26)],
+            words: [token], captureRect: capture
+        ))
+        XCTAssertEqual(context.text, "1. New speech synthesis for small devices")
+        XCTAssertFalse(context.isFragment || context.needsExpansion)
+
+        let clipped = [item, continuation, line("and more", y: 0.26, x: 0.08),
+                       line("updates to", y: 0.14, x: 0.08), line("existing", y: 0.02, x: 0.08)]
+        XCTAssertNil(WordReadingContext.expanded(
+            word: token.text, previous: previous, lines: clipped, words: [token], captureRect: capture
+        ))
+    }
+
+    func testWrappedSentenceUsesHitOccurrenceAndExcludesOtherColumn() throws {
+        let row = line("No charge. Please charge", width: 0.52)
+        let selected = hit("charge", in: row)
+        let previous = try XCTUnwrap(WordReadingContext(
+            word: selected.text, line: row.text, token: selected.contextRange,
+            wordRect: location, leadingClipped: true, trailingClipped: true
+        ))
+        XCTAssertFalse(previous.isLeadingTruncated)
+        XCTAssertTrue(previous.isTrailingTruncated)
+        let context = try XCTUnwrap(WordReadingContext.expanded(
+            word: selected.text, previous: previous, lines: [
+                line("Sidebar text", x: 0.68, width: 0.25), row,
+                line("the battery. Wait here.", y: 0.38, width: 0.5),
+            ], words: [selected], captureRect: capture
+        ))
+        XCTAssertEqual(context.text, "Please charge the battery.")
+        XCTAssertEqual(context.hit, NSRange(location: 7, length: 6))
+    }
+
+    func testExpansionRejectsMovedWordChangedSurroundingsAndClippedResult() throws {
+        let row = line("Please charge the battery.")
+        let previous = try XCTUnwrap(WordReadingContext(
+            word: "charge", line: row.text, token: hit("charge", in: row).contextRange,
+            wordRect: location, trailingClipped: true
+        ))
+        let changed = line("We charge a service fee.")
+        let clipped = line(row.text, width: 0.95)
+        for (candidate, word) in [
+            (row, hit("charge", in: row, x: 0.23)),
+            (changed, hit("charge", in: changed)),
+            (clipped, hit("charge", in: clipped)),
+        ] {
+            XCTAssertNil(WordReadingContext.expanded(
+                word: word.text, previous: previous, lines: [candidate], words: [word], captureRect: capture
+            ))
+        }
+    }
+
+    func testExpansionLimitsAlignedTableRowsToTheOriginalCell() throws {
+        let cell = line("Spoken speech", x: 0.4, width: 0.16)
+        let selected = hit("speech", in: cell)
+        let previous = try XCTUnwrap(WordReadingContext(
+            word: selected.text, line: cell.text, token: selected.contextRange, wordRect: location
+        ))
+        let context = try XCTUnwrap(WordReadingContext.expanded(
+            word: selected.text, previous: previous, lines: [
+                cell, line("Enabled", x: 0.6, width: 0.12),
+                line("Other text", y: 0.38, x: 0.4, width: 0.14),
+                line("Disabled", y: 0.38, x: 0.6, width: 0.13),
+            ], words: [selected], captureRect: capture
+        ))
+        XCTAssertEqual(context.text, cell.text)
+        XCTAssertFalse(context.isFragment)
+    }
+
+    func testReviewKeepsEditedTextAndOnlyHighlightsAnUnambiguousToken() throws {
+        let text = "🔋 recharge now. please charge the battery"
+        let reviewed = try XCTUnwrap(WordReadingContext.reviewed(
+            word: "charge", text: text, previous: nil, sourceRect: capture
+        ))
+        XCTAssertEqual(reviewed.text, text)
+        XCTAssertEqual(reviewed.hit, (text as NSString).range(of: "charge", options: .backwards))
+        XCTAssertFalse(reviewed.isFragment || reviewed.needsExpansion)
+        let repeated = "No charge. " + text
+        let resolved = try XCTUnwrap(WordReadingContext.reviewed(
+            word: "charge", text: repeated, previous: reviewed, sourceRect: nil
+        ))
+        XCTAssertEqual(resolved.hit, (repeated as NSString).range(of: "charge", options: .backwards))
+        for ambiguous in ["recharge", "charge and charge", text + " " + text] {
+            XCTAssertNil(WordReadingContext.reviewed(
+                word: "charge", text: ambiguous, previous: reviewed, sourceRect: nil
+            ))
+        }
+    }
+}
+
 /// Explicit integration suite, run separately from deterministic recovery tests.
 @MainActor
 final class OCRVisionIntegrationTests: XCTestCase {

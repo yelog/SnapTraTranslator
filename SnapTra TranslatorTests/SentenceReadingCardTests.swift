@@ -82,7 +82,10 @@ final class SentenceReadingCardTests: XCTestCase {
         let settings = SettingsStore(defaults: defaults, loginItemStatus: false)
         settings.learningEnabled = false
         let container = try ModelContainer(for: WordRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-        return AppModel(settings: settings, modelContext: ModelContext(container))
+        return AppModel(
+            settings: settings, modelContext: ModelContext(container),
+            sentenceTranslationService: SentenceTranslationService(session: .mockLLM)
+        )
     }
 
     func testDismissingOverlayPreservesDisplayedLanguagePackStatus() async throws {
@@ -1028,6 +1031,302 @@ final class SentenceReadingCardTests: XCTestCase {
 }
 
 extension SentenceReadingCardTests {
+    private func speechWord(_ line: String, clipped: Bool) throws -> OverlayContent {
+        var word = OverlayContent(
+            word: "speech", phonetic: nil, primaryTranslationState: .ready("语音", isFallback: false),
+            usesCompactPrimaryTranslationStyle: true, sourceLanguageIdentifier: "en", targetLanguageIdentifier: "zh-Hans"
+        )
+        word.readingContext = try XCTUnwrap(WordReadingContext(
+            word: word.word, line: line, token: (line as NSString).range(of: word.word),
+            sourceRect: CGRect(x: 200, y: 350, width: 520, height: 18),
+            wordRect: CGRect(x: 430, y: 350, width: 48, height: 18),
+            leadingClipped: clipped, trailingClipped: clipped
+        ))
+        return word
+    }
+
+    private func waitForContextResult(in model: AppModel) async throws -> ParagraphOverlayContent {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while case .paragraphResult(let current) = model.overlayState,
+              current.serviceResults.first?.isComplete != true, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let result: ParagraphOverlayContent?
+        if case .paragraphResult(let content) = model.overlayState {
+            result = content
+        } else {
+            result = nil
+        }
+        let card = try XCTUnwrap(result, "The reading card closed during the request")
+        XCTAssertEqual(card.serviceResults.first?.isComplete, true)
+        return card
+    }
+
+    func testExpansionAutomaticallySendsOnlyTheFinalContextToOMLX() async throws {
+        let model = try makeModel()
+        LLMProviderCredentialStore.setTestAPIKeyOverride("", for: .omlx)
+        defer {
+            model.dismissOverlay()
+            LLMProviderCredentialStore.clearTestAPIKeyOverrides()
+            MockLLMURLProtocol.requestHandler = nil
+        }
+        model.settings.sourceLanguage = "en"
+        model.settings.targetLanguage = "zh-Hans"
+        model.settings.sentenceTranslationSources = [.init(id: UUID(), type: .omlx, isEnabled: true)]
+        let fragment = "all machines: text, pictures and speech, with llama.cpp b11960 in the LU"
+        let full = "• Liquid LFM3 for sm" + fragment + " Engine"
+        let requestReceived = expectation(description: "One translation after expansion")
+        requestReceived.assertForOverFulfill = true
+        MockLLMURLProtocol.requestHandler = { request in
+            let body = try request.jsonBody()
+            let messages = try XCTUnwrap(body["messages"] as? [[String: String]])
+            let prompt = try XCTUnwrap(messages.last?["content"])
+            XCTAssertTrue(prompt.contains("\n\(full)\n"))
+            XCTAssertEqual(body["stream"] as? Bool, true)
+            requestReceived.fulfill()
+            let response = try XCTUnwrap(HTTPURLResponse(
+                url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil,
+                headerFields: ["Content-Type": "text/event-stream"]
+            ))
+            let stream = """
+            data: {"choices":[{"delta":{"content":"小型设备"}}]}
+
+            data: {"choices":[{"delta":{"content":"上的语音。"}}]}
+
+            data: [DONE]
+
+
+            """
+            return (response, Data(stream.utf8))
+        }
+        let word = try speechWord(fragment, clipped: true)
+        let rect = CGRect(x: 60, y: 350, width: 752, height: 18)
+        let expanded = try XCTUnwrap(WordReadingContext.reviewed(
+            word: word.word, text: full, previous: word.readingContext, sourceRect: rect
+        ))
+        model.presentWordContext(word, text: fragment) { _ in expanded }
+        guard case .paragraphResult(let loading) = model.overlayState else { return XCTFail("Missing progress") }
+        XCTAssertTrue(loading.isExpandingContext)
+        XCTAssertFalse(loading.canRequestComparison)
+        XCTAssertTrue(loading.requestedResults.isEmpty)
+        model.playOverlayPronunciation(kind: .sentence)
+        model.submitParagraphOriginalText()
+        XCTAssertEqual(model.overlayState, .paragraphResult(loading))
+        XCTAssertNil(model.activePronunciationRequest)
+        await fulfillment(of: [requestReceived], timeout: 3)
+        let preview = try await waitForContextResult(in: model)
+        XCTAssertFalse(preview.isExpandingContext)
+        XCTAssertFalse(preview.isContextFragment)
+        XCTAssertEqual(preview.requestedResults.map(\.sourceType), [.omlx])
+        XCTAssertEqual(preview.primarySourceType, .omlx)
+        XCTAssertEqual(preview.serviceResults.first?.readableText, "小型设备上的语音。")
+        XCTAssertEqual(preview.originalText, full)
+        XCTAssertEqual(preview.readingContext, expanded)
+        XCTAssertEqual(model.activeParagraphRect, rect)
+        model.returnToWord()
+        guard case .result(let restored) = model.overlayState else { return XCTFail("Missing word card") }
+        XCTAssertEqual(restored.readingContext, expanded)
+        model.presentWordContext(restored, text: full) { _ in
+            XCTFail("A verified excerpt should not be captured again")
+            return nil
+        }
+        guard case .paragraphResult(let reopened) = model.overlayState else { return XCTFail("Missing text") }
+        XCTAssertEqual(reopened.readingContext, expanded)
+        XCTAssertFalse(reopened.isExpandingContext)
+        XCTAssertEqual(reopened.serviceResults.first?.state, .loading)
+    }
+
+    func testPartialContextIsSentWithoutDisplayEllipsesAndCanRetryAfterFailure() async throws {
+        let model = try makeModel()
+        defer {
+            model.dismissOverlay()
+            MockLLMURLProtocol.requestHandler = nil
+        }
+        model.settings.sourceLanguage = "en"
+        model.settings.targetLanguage = "zh-Hans"
+        let source = SentenceTranslationSource(id: UUID(), type: .google, isEnabled: true)
+        model.settings.sentenceTranslationSources = [source]
+        let fragment = "pictures and speech, with"
+        let word = try speechWord(fragment, clipped: true)
+        let attempts = expectation(description: "Automatic request and one explicit retry")
+        attempts.expectedFulfillmentCount = 2
+        attempts.assertForOverFulfill = true
+        MockLLMURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            XCTAssertEqual(query?.first(where: { $0.name == "q" })?.value, fragment)
+            attempts.fulfill()
+            throw URLError(.notConnectedToInternet)
+        }
+        model.presentWordContext(word, text: fragment) { _ in nil }
+        let failed = try await waitForContextResult(in: model)
+        XCTAssertTrue(failed.serviceResults.first?.hasFailed == true)
+        XCTAssertTrue(failed.isContextFragment)
+        XCTAssertEqual(failed.originalText, fragment)
+        XCTAssertEqual(failed.readingContext, word.readingContext)
+        MockLLMURLProtocol.requestHandler = { request in
+            attempts.fulfill()
+            let response = try XCTUnwrap(HTTPURLResponse(
+                url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil
+            ))
+            return (response, Data(#"{"sentences":[{"trans":"图片和语音，配有"}]}"#.utf8))
+        }
+        let lookupID = try XCTUnwrap(model.activeLookupID)
+        XCTAssertTrue(model.requestSentenceComparison(
+            source, destination: model.settings.sentenceDestination(.google), lookupID: lookupID
+        ))
+        let retried = try await waitForContextResult(in: model)
+        await fulfillment(of: [attempts], timeout: 2)
+        XCTAssertEqual(retried.originalText, fragment)
+        XCTAssertTrue(retried.isContextFragment)
+        XCTAssertEqual(retried.serviceResults.first?.readableText, "图片和语音，配有")
+    }
+
+    func testContextRespectsLocalOnlyModeEvenWithParallelRequestsAndImageTranslation() throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        model.settings.sentenceTranslationSources = [
+            .init(id: UUID(), type: .omlx, isEnabled: true),
+            .init(id: UUID(), type: .google, isEnabled: true),
+        ]
+        model.settings.requestsSentenceTranslationsInParallel = true
+        model.settings.sentenceTranslationPresentationMode = .imageTranslation
+        model.settings.localQueriesOnly = true
+        let text = "Listen to the speech."
+        let word = try speechWord(text, clipped: false)
+        model.presentWordContext(word, text: text)
+        guard case .paragraphResult(let blocked) = model.overlayState, case .failed = blocked.translationState else {
+            return XCTFail("Show a settings hint when no local service is available")
+        }
+        XCTAssertEqual(blocked.originalText, text)
+        XCTAssertTrue(blocked.requestedResults.isEmpty)
+        XCTAssertTrue(blocked.unrequestedSources(in: model.settings.availableSentenceSources).isEmpty)
+        XCTAssertNil(blocked.pendingImage)
+        model.settings.sentenceTranslationSources.append(.init(id: UUID(), type: .native, isEnabled: true))
+        model.presentWordContext(word, text: text)
+        guard case .paragraphResult(let local) = model.overlayState else { return XCTFail("Missing context") }
+        XCTAssertEqual(local.requestedResults.map(\.sourceType), [.native])
+        XCTAssertNil(local.pendingImage)
+    }
+
+    func testFailedExpansionAutomaticallyTranslatesTheOriginalFragmentOnDevice() async throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        model.settings.sentenceTranslationSources = [.init(id: UUID(), type: .native, isEnabled: true)]
+        model.settings.sourceLanguage = "en"
+        model.settings.targetLanguage = "en"
+        let fragment = "pictures and speech, with"
+        let word = try speechWord(fragment, clipped: true)
+        model.presentWordContext(word, text: fragment) { _ in nil }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while case .paragraphResult(let current) = model.overlayState, current.isExpandingContext,
+              ContinuousClock.now < deadline { await Task.yield() }
+        guard case .paragraphResult(let preview) = model.overlayState else { return XCTFail("Missing fragment") }
+        XCTAssertTrue(preview.isContextFragment)
+        XCTAssertFalse(preview.isExpandingContext)
+        XCTAssertTrue(preview.showsNativeTranslation)
+        XCTAssertTrue(preview.canRequestComparison)
+        XCTAssertEqual(preview.requestedResults.map(\.sourceType), [.native])
+        XCTAssertEqual(preview.originalText, fragment)
+    }
+
+    func testCompleteContextUsesSystemTranslationWithoutRecapturingOrPrompting() throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        model.settings.sentenceTranslationSources = [.init(id: UUID(), type: .native, isEnabled: true)]
+        model.settings.sourceLanguage = "en"
+        model.settings.targetLanguage = "en"
+        let text = "Listen to the speech."
+        let word = try speechWord(text, clipped: false)
+        model.presentWordContext(word, text: text) { _ in
+            XCTFail("The original sentence is complete")
+            return nil
+        }
+        guard case .paragraphResult(let ready) = model.overlayState else { return XCTFail("Missing sentence") }
+        XCTAssertTrue(ready.showsNativeTranslation)
+        XCTAssertFalse(ready.isExpandingContext)
+        model.editReviewedOriginal()
+        guard case .paragraphResult(let editing) = model.overlayState else { return XCTFail("Missing editor") }
+        XCTAssertFalse(editing.canRequestComparison)
+        model.translateParagraphOriginal(to: "de")
+        XCTAssertEqual(model.overlayState, .paragraphResult(editing))
+    }
+
+    func testReturningDuringExpansionDiscardsLateResult() async throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        let fragment = "pictures and speech, with"
+        let word = try speechWord(fragment, clipped: true)
+        let late = try speechWord("Listen to the speech.", clipped: false)
+        let finished = expectation(description: "Expanded text returned after leaving the card")
+        model.presentWordContext(word, text: fragment) { _ in
+            model.returnToWord()
+            finished.fulfill()
+            return late.readingContext
+        }
+        await fulfillment(of: [finished], timeout: 2)
+        XCTAssertEqual(model.overlayState, .result(word))
+        XCTAssertNil(model.activeParagraphRect)
+    }
+
+    func testReselectedContextRendersTheNewHitAndKeepsEllipsesOutOfSelections() throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        model.settings.sourceLanguage = "en"
+        model.settings.targetLanguage = "zh-Hans"
+        model.settings.sentenceTranslationSources = [.init(id: UUID(), type: .omlx, isEnabled: true)]
+        let fragment = "all machines: text, pictures and speech, with llama.cpp b11960 in the LU"
+        let full = "• Liquid LFM3 for sm" + fragment + " Engine"
+        let word = try speechWord(fragment, clipped: true)
+        let rect = CGRect(x: 60, y: 350, width: 752, height: 18)
+        func findText(_ text: String, in view: NSView) -> WordLookupTextView? {
+            if let original = view as? WordLookupTextView, original.string == text { return original }
+            return view.subviews.lazy.compactMap { findText(text, in: $0) }.first
+        }
+
+        for (text, width, translation) in [
+            (fragment, 340.0, "……机器上的文本、图片和语音，在 LU 中使用 llama.cpp b11960……"),
+            (full, 500.0, "• 面向小型设备的 Liquid LFM3 支持文本、图片和语音，在 LU 引擎中使用 llama.cpp b11960。"),
+        ] {
+            model.setParagraphSourceRegion(rect, selectionMode: .manualRegion)
+            model.presentWordContext(word, text: text)
+            guard case .paragraphResult(var preview) = model.overlayState else { return XCTFail("Missing excerpt") }
+            XCTAssertEqual(preview.readingContext?.text, text)
+            XCTAssertEqual(preview.isContextFragment, text == fragment)
+            XCTAssertEqual(preview.serviceResults.first?.state, .loading)
+            preview.applyTranslationResult(.ready(translation), from: .omlx, isComplete: true)
+            model.overlayState = .paragraphResult(preview)
+            let host = NSHostingView(rootView: OverlayView(paragraphOverlayMaxSize: CGSize(width: width, height: 440))
+                .environmentObject(model).environment(\.colorScheme, .dark))
+            let panel = NSPanel(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+            panel.appearance = NSAppearance(named: .darkAqua)
+            panel.contentView = host
+            panel.setContentSize(host.fittingSize)
+            panel.layoutIfNeeded()
+            host.layoutSubtreeIfNeeded()
+            XCTAssertLessThanOrEqual(host.bounds.width, width)
+            let view = try XCTUnwrap(findText(text == fragment ? "…" + text + "…" : text, in: host))
+            XCTAssertNotNil(findText(translation, in: host))
+            let hit = (view.string as NSString).range(of: word.word)
+            var highlighted = NSRange()
+            XCTAssertNotNil(view.textStorage?.attribute(.backgroundColor, at: hit.location, effectiveRange: &highlighted))
+            XCTAssertEqual(highlighted, hit)
+            let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let image = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            let attachment = XCTAttachment(data: image, uniformTypeIdentifier: "public.png")
+            attachment.name = text == fragment ? "Partial context" : "Complete context"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            view.selectAll(nil)
+            XCTAssertEqual((view.string as NSString).substring(with: view.selectedRange()), text)
+        }
+        model.returnToWord()
+        guard case .result(let restored) = model.overlayState else { return XCTFail("Missing word card") }
+        XCTAssertEqual(restored.readingContext?.text, full)
+        XCTAssertEqual(restored.readingContext?.sourceRect, rect)
+    }
+
     func testParagraphWordPanelFitsShortTextAndScrollsLongTextToTheEnd() async throws {
         guard #available(macOS 15.0, *) else { throw XCTSkip("Word translation requires macOS 15") }
         let model = try makeModel()
@@ -1181,7 +1480,7 @@ extension SentenceReadingCardTests {
         XCTAssertNil(WordReadingContext(word: "charge", line: line, token: nil))
     }
 
-    func testWordContextRequiresConsentBeforeSendingAndCanReturnWithoutLookup() throws {
+    func testWordContextStartsFirstServiceAndEditedTextUsesCurrentParallelSettings() throws {
         let model = try makeModel()
         defer { model.dismissOverlay() }
         model.settings.continuousTranslation = false
@@ -1201,29 +1500,28 @@ extension SentenceReadingCardTests {
         model.updateOverlay(state: .result(word), anchor: anchor)
         model.showWordContext()
         guard case .paragraphResult(let preview) = model.overlayState else { return XCTFail("Missing preview") }
-        XCTAssertEqual(preview.contextRecipients, [model.settings.sentenceDestination(.youdao)])
+        XCTAssertEqual(preview.requestedResults.map(\.sourceType), [.youdao])
         XCTAssertEqual(preview.originalText, line)
-        XCTAssertFalse(preview.canRequestComparison)
-        XCTAssertTrue(preview.requestedResults.isEmpty)
+        XCTAssertTrue(preview.canRequestComparison)
+        XCTAssertEqual(preview.unrequestedSources(in: model.settings.availableSentenceSources).map(\.type), [.google])
         XCTAssertTrue(preview.showsOriginalForReview)
         XCTAssertEqual(model.overlayAnchor, anchor)
         XCTAssertEqual(model.activeParagraphRect, word.readingContext?.sourceRect)
         XCTAssertNil(model.visibleSourceHighlightFrame)
         XCTAssertNil(model.activePronunciationRequest)
         model.settings.requestsSentenceTranslationsInParallel = true
-        model.confirmContextTranslation(preview)
-        guard case .paragraphResult(let updated) = model.overlayState else { return XCTFail("Missing update") }
-        XCTAssertEqual(updated.contextRecipients.count, 2)
-        XCTAssertTrue(updated.requestedResults.isEmpty)
         model.editReviewedOriginal()
         model.updateParagraphOriginalText("The hotel will charge you.")
+        guard case .paragraphResult(let editing) = model.overlayState else { return XCTFail("Missing input") }
+        XCTAssertTrue(editing.requestedResults.isEmpty)
+        XCTAssertFalse(editing.canRequestComparison)
         model.submitParagraphOriginalText()
         guard case .paragraphResult(let edited) = model.overlayState else { return XCTFail("Missing edited preview") }
         XCTAssertEqual(edited.originalText, "The hotel will charge you.")
-        XCTAssertTrue(edited.requestedResults.isEmpty)
+        XCTAssertEqual(edited.readingContext?.text, edited.originalText)
+        XCTAssertEqual(edited.readingContext?.hit, NSRange(location: 15, length: 6))
+        XCTAssertEqual(edited.requestedResults.map(\.sourceType), [.youdao, .google])
         XCTAssertFalse(edited.isManualInputFallback)
-        model.confirmContextTranslation(preview)
-        XCTAssertEqual(model.overlayState, .paragraphResult(edited))
         model.returnToWord()
         XCTAssertEqual(model.overlayState, .result(word))
         XCTAssertNil(model.activeParagraphRect)
@@ -1232,7 +1530,7 @@ extension SentenceReadingCardTests {
         XCTAssertEqual(model.overlayState, .result(word))
     }
 
-    func testReselectingWordContextReplacesConsentAndNeverAutoReadsTheNewSelection() throws {
+    func testReselectingWordContextRestartsTranslationWithoutAutomaticSpeech() throws {
         let model = try makeModel()
         defer { model.dismissOverlay() }
         model.settings.playSentencePronunciation = true
@@ -1245,17 +1543,18 @@ extension SentenceReadingCardTests {
         let first = try XCTUnwrap(OverlayState.result(word).wordForRegionReselection)
         model.presentWordContext(first, text: "The hotel will charge")
         guard case .paragraphResult(let old) = model.overlayState else { return XCTFail("Missing preview") }
+        XCTAssertEqual(old.requestedResults.map(\.sourceType), [.youdao])
         let oldID = try XCTUnwrap(model.activeLookupID)
         let snapshot = try XCTUnwrap(model.overlayState.wordForRegionReselection)
         model.presentWordContext(snapshot, text: "The hotel will not charge you.")
         guard case .paragraphResult(let new) = model.overlayState else { return XCTFail("Missing selection") }
         XCTAssertNotEqual(model.activeLookupID, oldID)
         XCTAssertEqual(new.originalText, "The hotel will not charge you.")
-        XCTAssertEqual(new.contextRecipients, [model.settings.sentenceDestination(.youdao)])
-        XCTAssertTrue(new.requestedResults.isEmpty)
-        model.confirmContextTranslation(old)
-        XCTAssertEqual(model.overlayState, .paragraphResult(new))
-        model.playOverlayPronunciation(kind: .sentence)
+        XCTAssertEqual(new.readingContext?.text, new.originalText)
+        XCTAssertEqual(new.readingContext?.hit, NSRange(location: 19, length: 6))
+        XCTAssertFalse(new.isContextFragment)
+        XCTAssertEqual(new.requestedResults.map(\.sourceType), [.youdao])
+        XCTAssertEqual(new.serviceResults.first?.state, .loading)
         XCTAssertNil(model.activePronunciationRequest)
         model.returnToWord()
         XCTAssertEqual(model.overlayState, .result(word))

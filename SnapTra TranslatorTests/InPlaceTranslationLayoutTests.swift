@@ -296,7 +296,7 @@ final class SentenceTranslationResultTests: XCTestCase {
         XCTAssertNil(content.replacementText(for: .omlx))
     }
 
-    func testComparisonRequiresAConfirmedUneditedSentence() {
+    func testComparisonWaitsForFinalUneditedSentence() {
         var content = pending(native: false)
         let available: [SentenceTranslationSource] = [
             .init(id: UUID(), type: .native, isEnabled: true),
@@ -304,9 +304,10 @@ final class SentenceTranslationResultTests: XCTestCase {
             .init(id: UUID(), type: .omlx, isEnabled: true),
         ]
         XCTAssertEqual(content.unrequestedSources(in: available).map(\.type), [.native])
-        content.contextRecipients = ["Recipient"]
+        content.isExpandingContext = true
+        XCTAssertFalse(content.canRequestComparison)
         XCTAssertTrue(content.unrequestedSources(in: available).isEmpty)
-        content.contextRecipients = []
+        content.isExpandingContext = false
         content.isManualTextEntry = true
         XCTAssertFalse(content.canRequestComparison)
         content.isManualTextEntry = false

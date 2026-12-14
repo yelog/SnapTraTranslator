@@ -10,6 +10,7 @@ struct OverlayView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.accessibilityReduceTransparency) private var accessibilityReduceTransparency
+    @Environment(\.translationPasteboard) private var pasteboard
     @StateObject private var localizationManager = LocalizationManager.shared
     @State private var isParagraphHeaderDragging = false
     @State private var isParagraphLanguageDirectionHovered = false
@@ -72,8 +73,10 @@ struct OverlayView: View {
         let sources = ParagraphReadingSources(content: content, priority: priority)
         let headerFont = NSFont.systemFont(ofSize: 11, weight: .medium)
         var toolbarWidth: CGFloat = 120
-        if content.contextWord != nil {
-            toolbarWidth += 24
+        if let word = content.contextWord {
+            let wordFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
+            let wordWidth = (word.word as NSString).size(withAttributes: [.font: wordFont]).width
+            toolbarWidth += 50 + min(wordWidth, 112)
         } else if !(content.originalText ?? "").isEmpty && !content.isManualInputFallback {
             toolbarWidth += 24
         }
@@ -414,12 +417,12 @@ struct OverlayView: View {
                     Button {
                         model.showWordContext()
                     } label: {
-                        Label(content.readingContext == nil ? L("Select Area") : L("View Sentence"),
+                        Label(content.readingContext == nil ? L("Select Area…") : L("View Context"),
                               systemImage: content.readingContext == nil ? "rectangle.dashed" : "text.alignleft")
                             .font(.callout.weight(.medium))
                     }
                     .buttonStyle(.link)
-                    .disabled(content.readingContext != nil && !content.canViewSentence)
+                    .disabled(content.readingContext != nil && !content.canViewContext)
                     .accessibilityIdentifier("showWordContext")
                 }
                 Spacer()
@@ -547,11 +550,27 @@ struct OverlayView: View {
                             )
                         }
 
-                        if !content.contextRecipients.isEmpty {
-                            if !originalVisibility.usesEditableOriginalText {
-                                contextTranslationPrompt(content)
+                        if content.isExpandingContext {
+                            HStack(spacing: 7) {
+                                ProgressView().controlSize(.small)
+                                Text(L("Finding context…"))
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
                             }
+                            .padding(.horizontal, paragraphTextHorizontalPadding)
                         } else if !content.isEditingUntranslatedText {
+                            if content.contextWord != nil && !originalVisibility.usesEditableOriginalText {
+                                HStack(spacing: 8) {
+                                    if content.isContextFragment {
+                                        Text(L("Translation of excerpt"))
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Rectangle().fill(Color(nsColor: .separatorColor)).frame(height: 1)
+                                }
+                                .padding(.horizontal, paragraphTextHorizontalPadding)
+                                .padding(.bottom, 10)
+                            }
                             VStack(alignment: .leading, spacing: 12) {
                                 ForEach(sources.visibleResults(expanded: comparesSources)) { result in
                                     paragraphReadingResult(
@@ -567,7 +586,7 @@ struct OverlayView: View {
                             .padding(.top, originalVisibility.showsOriginalTextRegion ? 0 : 2)
 
                             if showsPendingTranslations && (comparesSources || sources.primary.readableText == nil || content.isRetranslating) {
-                                paragraphWaitingIndicator
+                                paragraphWaitingIndicator(isContext: content.contextWord != nil)
                             } else if !hasTranslationOutputOrFailure {
                                 paragraphNoTranslationResultView
                             }
@@ -603,20 +622,6 @@ struct OverlayView: View {
         }
     }
 
-    private func contextTranslationPrompt(_ content: ParagraphOverlayContent) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(L("Sends text to %@", content.contextRecipients.joined(separator: ", ")))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Button(L("Translate This Sentence")) { model.confirmContextTranslation(content) }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-        }
-        .padding(.horizontal, paragraphTextHorizontalPadding)
-        .padding(.bottom, 6)
-    }
-
     private func manualTextEntryView(content: ParagraphOverlayContent) -> some View {
         let originalText = content.originalText ?? ""
         let hasOriginalText = !originalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -624,7 +629,7 @@ struct OverlayView: View {
         return VStack(alignment: .leading, spacing: 0) {
             manualTextEntryTopBar(
                 message: hasOriginalText ? nil : content.entryReason.message,
-                canReturnToWord: content.contextWord != nil
+                contextWord: content.contextWord
             )
 
             ParagraphReadingViewport {
@@ -660,7 +665,7 @@ struct OverlayView: View {
 
                 manualTextEntrySecondaryAction(
                     systemImage: "rectangle.dashed",
-                    title: L("Select Area"),
+                    title: L("Select Area…"),
                     action: { model.beginManualParagraphRegionSelection() }
                 )
 
@@ -683,15 +688,13 @@ struct OverlayView: View {
         .padding(.horizontal, paragraphTextHorizontalPadding)
     }
 
-    private func manualTextEntryTopBar(message: String?, canReturnToWord: Bool) -> some View {
+    private func manualTextEntryTopBar(message: String?, contextWord: OverlayContent?) -> some View {
         ZStack(alignment: .leading) {
             paragraphHeaderDragArea()
 
             HStack(spacing: 10) {
-                if canReturnToWord {
-                    paragraphOverlayControlButton(systemImage: "chevron.left", helpText: L("Back to Word")) {
-                        model.returnToWord()
-                    }
+                if let contextWord {
+                    contextBackButton(word: contextWord.word)
                 }
                 HStack(spacing: 7) {
                     Image(systemName: "text.cursor")
@@ -835,71 +838,79 @@ struct OverlayView: View {
             : Color.black.opacity(increasesContrast ? 0.14 : 0.06)
     }
 
+    private var partialContextNotice: some View {
+        HStack(spacing: 4) {
+            Label {
+                Text(L("Only part of the text was captured."))
+            } icon: {
+                Image(systemName: "rectangle.dashed")
+                    .foregroundStyle(.orange)
+            }
+            .font(.subheadline.weight(.medium))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("partialContext")
+
+            Button(L("Select Area…")) { model.beginManualParagraphRegionSelection() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .fixedSize()
+                .accessibilityIdentifier("selectContextArea")
+        }
+    }
+
     @ViewBuilder
     private func paragraphOriginalSection(
         content: ParagraphOverlayContent,
         text: String,
         usesEditableOriginalText: Bool
     ) -> some View {
+        let isContext = content.contextWord != nil
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(content.contextWord?.readingContext?.text == text && content.contextWord?.readingContext?.isFragment == true
-                     ? L("Fragment") : paragraphOriginalSectionTitle)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-
-                if !text.isEmpty {
-                    CopyButton(text: text, title: L("Copy Original Text"))
+            if isContext {
+                if content.isContextFragment && !content.isExpandingContext && !usesEditableOriginalText {
+                    partialContextNotice
                 }
+            } else {
+                HStack(spacing: 6) {
+                    Text(paragraphOriginalSectionTitle)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
 
-                if !usesEditableOriginalText, let word = content.contextWord, word.readingContext?.text == text {
-                    FavoriteExcerptButton(favorites: model.learningService.favorites, word: word, excerpt: text)
-                }
+                    if !text.isEmpty {
+                        CopyButton(text: text, title: L("Copy Original Text"))
+                    }
 
-                Spacer(minLength: 0)
-                if !text.isEmpty && !usesEditableOriginalText {
-                    Button(L("Edit")) { model.editReviewedOriginal() }
+                    Spacer(minLength: 0)
+                    if !text.isEmpty && !usesEditableOriginalText {
+                        Button(L("Edit")) { model.editReviewedOriginal() }
+                            .buttonStyle(.link)
+                            .disabled(model.selectedTextReplacementOperationID != nil)
+                    } else if usesEditableOriginalText && !text.isEmpty {
+                        Button(L("Retranslate")) { model.submitParagraphOriginalText() }
+                            .buttonStyle(.link)
+                    }
+                    Button(L("Reselect Region")) { model.beginManualParagraphRegionSelection() }
                         .buttonStyle(.link)
-                        .disabled(model.selectedTextReplacementOperationID != nil)
-                } else if usesEditableOriginalText && !text.isEmpty {
-                    Button(L("Retranslate")) { model.submitParagraphOriginalText() }
-                        .buttonStyle(.link)
                 }
-                Button(L("Reselect Region")) { model.beginManualParagraphRegionSelection() }
-                    .buttonStyle(.link)
+                .font(.caption)
+                .lineLimit(1)
             }
-            .font(.caption)
-            .lineLimit(1)
 
-            paragraphOriginalTextView(
-                text: text,
-                context: content.contextWord?.readingContext,
-                usesEditableOriginalText: usesEditableOriginalText
-            )
+            if usesEditableOriginalText {
+                editableParagraphOriginalTextView(text: text, isContext: isContext)
+            } else if !text.isEmpty {
+                paragraphTextContent(
+                    text: text,
+                    textColor: isContext ? .labelColor : .secondaryLabelColor,
+                    readingContext: content.readingContext,
+                    onWordDoubleClick: content.isExpandingContext ? nil : paragraphWordLookup(from: .original)
+                )
+            }
         }
         .padding(.horizontal, paragraphTextHorizontalPadding)
         .padding(.top, 2)
         .padding(.bottom, 12)
-    }
-
-    @ViewBuilder
-    private func paragraphOriginalTextView(
-        text: String,
-        context: WordReadingContext?,
-        usesEditableOriginalText: Bool
-    ) -> some View {
-        if usesEditableOriginalText {
-            editableParagraphOriginalTextView(text: text)
-        } else {
-            if !text.isEmpty {
-                paragraphTextContent(
-                    text: text,
-                    textColor: .secondaryLabelColor,
-                    highlight: context?.text == text ? context?.hit : nil,
-                    onWordDoubleClick: paragraphWordLookup(from: .original)
-                )
-            }
-        }
     }
 
     private func paragraphHasPendingTranslations(_ content: ParagraphOverlayContent) -> Bool {
@@ -1078,12 +1089,17 @@ struct OverlayView: View {
         }
     }
 
-    private var paragraphWaitingIndicator: some View {
-        Text(L("Translating"))
-            .font(.system(size: 11, weight: .medium, design: .rounded))
-            .foregroundStyle(.tertiary)
-            .padding(.horizontal, paragraphTextHorizontalPadding)
-            .padding(.top, 6)
+    private func paragraphWaitingIndicator(isContext: Bool) -> some View {
+        HStack(spacing: 7) {
+            if isContext {
+                ProgressView().controlSize(.small).accessibilityHidden(true)
+            }
+            Text(L("Translating"))
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .foregroundStyle(isContext ? .secondary : .tertiary)
+        }
+        .padding(.horizontal, paragraphTextHorizontalPadding)
+        .padding(.top, isContext ? 0 : 6)
     }
 
     private var paragraphNoTranslationResultView: some View {
@@ -1094,7 +1110,7 @@ struct OverlayView: View {
             .padding(.top, 6)
     }
 
-    private func editableParagraphOriginalTextView(text: String) -> some View {
+    private func editableParagraphOriginalTextView(text: String, isContext: Bool) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             EditableParagraphTextView(
                 text: text,
@@ -1129,7 +1145,9 @@ struct OverlayView: View {
                 Image(systemName: "return")
                     .font(.system(size: 9.5, weight: .semibold))
 
-                Text(L("Return to translate · Shift-Return for line break"))
+                Text(isContext
+                     ? L("Return to finish · Shift-Return for line break")
+                     : L("Return to translate · Shift-Return for line break"))
                     .font(.system(size: 10.5, weight: .medium, design: .rounded))
             }
             .foregroundStyle(.tertiary)
@@ -1178,6 +1196,31 @@ struct OverlayView: View {
         .padding(.bottom, 6)
     }
 
+    private func contextBackButton(word: String) -> some View {
+        Button {
+            model.returnToWord()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 11, weight: .semibold))
+                Text(word)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 112, alignment: .leading)
+            }
+            .fixedSize()
+            .padding(.horizontal, 4)
+            .frame(minHeight: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("\(L("Back to Word")) · \(word)")
+        .accessibilityLabel(L("Back to Word"))
+        .accessibilityValue(word)
+        .accessibilityIdentifier("backToWord")
+    }
+
     private func paragraphResultTopBar(
         content: ParagraphOverlayContent,
         originalText: String,
@@ -1189,10 +1232,8 @@ struct OverlayView: View {
             paragraphHeaderDragArea()
 
             HStack(spacing: 4) {
-                if content.contextWord != nil {
-                    paragraphOverlayControlButton(systemImage: "chevron.left", helpText: L("Back to Word")) {
-                        model.returnToWord()
-                    }
+                if let word = content.contextWord {
+                    contextBackButton(word: word.word)
                 }
                 if hasParagraphLanguageDirection(content) {
                     paragraphLanguageDirectionButton(content: content)
@@ -1254,13 +1295,26 @@ struct OverlayView: View {
                     CopyButton(text: copyText, usesSubtleHeaderStyle: true)
                 }
 
-                paragraphMoreMenu(
-                    content: content,
-                    originalVisibility: originalVisibility,
-                    originalText: originalText,
-                    singleSourceResult: primary,
-                    replacementSourceType: primary?.sourceType
-                )
+                if !content.isExpandingContext {
+                    if content.contextWord != nil && originalVisibility.usesEditableOriginalText {
+                        Button(L("Done")) { model.submitParagraphOriginalText() }
+                            .buttonStyle(.link)
+                            .disabled(originalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    } else if let word = content.contextWord, let context = content.readingContext {
+                        FavoriteExcerptButton(
+                            favorites: model.learningService.favorites,
+                            word: word,
+                            excerpt: context.text
+                        )
+                    }
+                    paragraphMoreMenu(
+                        content: content,
+                        originalVisibility: originalVisibility,
+                        originalText: originalText,
+                        singleSourceResult: primary,
+                        replacementSourceType: primary?.sourceType
+                    )
+                }
 
                 paragraphPinnedCloseButton
             }
@@ -1312,6 +1366,7 @@ struct OverlayView: View {
         let showsDetails = singleSourceResult.map { paragraphHasSourceDetails($0) } ?? false
         let showsOriginalEditorToggle = originalVisibility.showsOriginalEditorToggle
         let showsRegionSelection = isParagraphOverlayMode
+            && (!content.isContextFragment || originalVisibility.usesEditableOriginalText)
         let hasOriginalText = !originalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let readAloudTitle = content.contextWord == nil
             ? L("Read Aloud") : "\(L("Read Aloud")) · \(L("On this Mac"))"
@@ -1324,18 +1379,38 @@ struct OverlayView: View {
         )
 
         Menu {
+            if content.contextWord != nil, hasOriginalText {
+                if !originalVisibility.usesEditableOriginalText {
+                    Button {
+                        model.editReviewedOriginal()
+                    } label: {
+                        Label(L("Edit Original Text"), systemImage: "pencil")
+                    }
+                }
+                Button {
+                    pasteboard.clearContents()
+                    pasteboard.setString(originalText, forType: .string)
+                } label: {
+                    Label(L("Copy Original Text"), systemImage: "doc.on.doc")
+                }
+                Divider()
+            }
+
             Button {
                 model.playOverlayPronunciation(kind: .sentence)
             } label: {
                 Label(readAloudTitle, systemImage: "speaker.wave.2")
             }
-            .disabled(!hasOriginalText || !content.contextRecipients.isEmpty)
+            .disabled(!hasOriginalText || content.isEditingContext)
 
             if content.contextWord == nil {
                 Toggle(L("Auto Read Aloud"), isOn: autoReadAloudBinding)
             }
 
-            Divider()
+            if showsOriginalEditorToggle || showsRegionSelection || showsReplaceSelectedText
+                || showsParagraphOverlayPinButton || !model.isParagraphOverlayPinned {
+                Divider()
+            }
 
             if showsOriginalEditorToggle {
                 Button {
@@ -1355,7 +1430,7 @@ struct OverlayView: View {
                 Button {
                     model.beginManualParagraphRegionSelection()
                 } label: {
-                    Label(L("Reselect Region"), systemImage: "crop")
+                    Label(content.contextWord == nil ? L("Reselect Region") : L("Select Area…"), systemImage: "crop")
                 }
             }
 
@@ -1464,26 +1539,19 @@ struct OverlayView: View {
                 content: content
             )
             let isToggleAvailable = model.selectedTextReplacementOperationID == nil
+                && !content.isExpandingContext && !content.isEditingContext
 
             Button {
                 model.translateParagraphOriginal(to: sourceLanguageIdentifier)
             } label: {
-                HStack(spacing: 5) {
-                    Text(sourceName)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 8, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-
-                    Text(targetName)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                ViewThatFits(in: .horizontal) {
+                    paragraphLanguageDirectionLabel(sourceName, targetName)
+                    if content.contextWord != nil {
+                        paragraphLanguageDirectionLabel(
+                            Locale.Language(identifier: sourceLanguageIdentifier).languageCode?.identifier.uppercased() ?? sourceName,
+                            Locale.Language(identifier: selectedTargetIdentifier).languageCode?.identifier.uppercased() ?? targetName
+                        )
+                    }
                 }
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
@@ -1514,7 +1582,20 @@ struct OverlayView: View {
                     )
             }
             .accessibilityLabel(Text(L("Toggle translation direction")))
+            .accessibilityValue(Text("\(sourceName) → \(targetName)"))
         }
+    }
+
+    private func paragraphLanguageDirectionLabel(_ source: String, _ target: String) -> some View {
+        HStack(spacing: 5) {
+            Text(source).foregroundStyle(.secondary)
+            Image(systemName: "arrow.right")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(.tertiary)
+            Text(target).foregroundStyle(.primary)
+        }
+        .font(.system(size: 11, weight: .medium))
+        .lineLimit(1)
     }
 
     private func paragraphLanguageName(
@@ -1568,7 +1649,7 @@ struct OverlayView: View {
     private func paragraphTextContent(
         text: String,
         textColor: NSColor,
-        highlight: NSRange? = nil,
+        readingContext: WordReadingContext? = nil,
         onWordDoubleClick: ((String, CGPoint) -> Void)?
     ) -> some View {
         SelectableTextView(
@@ -1576,7 +1657,7 @@ struct OverlayView: View {
             font: paragraphBodyFont,
             textColor: textColor,
             preferredLineHeight: paragraphBodyLineHeight,
-            highlight: highlight,
+            readingContext: readingContext,
             onWordDoubleClick: onWordDoubleClick
         )
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2933,7 +3014,7 @@ private struct SelectableTextView: NSViewRepresentable {
     let font: NSFont
     let textColor: NSColor
     let preferredLineHeight: CGFloat
-    var highlight: NSRange? = nil
+    var readingContext: WordReadingContext? = nil
     var onWordDoubleClick: ((String, CGPoint) -> Void)? = nil
 
     func makeNSView(context: Context) -> SelectableTextContainerView {
@@ -2949,7 +3030,7 @@ private struct SelectableTextView: NSViewRepresentable {
             font: font,
             textColor: textColor,
             preferredLineHeight: preferredLineHeight,
-            highlight: highlight
+            readingContext: readingContext
         )
     }
 
@@ -3132,9 +3213,10 @@ private final class ParagraphOverlayDragHandleView: NSView {
     }
 }
 
-private final class SelectableTextContainerView: NSView {
+private final class SelectableTextContainerView: NSView, NSTextViewDelegate {
     let textView = WordLookupTextView(frame: .zero)
     private var cachedMeasurement: (width: CGFloat, height: CGFloat)?
+    private var selectableRange: NSRange?
 
     override var isFlipped: Bool { true }
 
@@ -3154,7 +3236,7 @@ private final class SelectableTextContainerView: NSView {
         font: NSFont,
         textColor: NSColor,
         preferredLineHeight: CGFloat,
-        highlight: NSRange? = nil
+        readingContext: WordReadingContext? = nil
     ) {
         var attributedText = makeAttributedString(
             text: text,
@@ -3162,19 +3244,37 @@ private final class SelectableTextContainerView: NSView {
             textColor: textColor,
             preferredLineHeight: preferredLineHeight
         )
-        if let highlight, Range(highlight, in: text) != nil {
+        selectableRange = nil
+        if let readingContext, readingContext.text.utf16.elementsEqual(text.utf16),
+           Range(readingContext.hit, in: text) != nil {
             let marked = NSMutableAttributedString(attributedString: attributedText)
+            // List formatting can collapse extra spaces after a marker. Keep the
+            // reviewed string verbatim so the UTF-16 hit range still points to its word.
+            if !marked.string.utf16.elementsEqual(text.utf16) {
+                marked.mutableString.setString(text)
+            }
             marked.addAttributes([
                 .font: NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask),
                 .foregroundColor: NSColor.labelColor,
                 .backgroundColor: NSColor.controlAccentColor.withAlphaComponent(0.20),
-            ], range: highlight)
+            ], range: readingContext.hit)
+            let leading = readingContext.isLeadingTruncated && !text.hasPrefix("…")
+            let trailing = readingContext.isTrailingTruncated && !text.hasSuffix("…")
+            if leading || trailing {
+                let marker = makeAttributedString(
+                    text: "…", font: font, textColor: .secondaryLabelColor,
+                    preferredLineHeight: preferredLineHeight
+                )
+                selectableRange = NSRange(location: leading ? marker.length : 0, length: marked.length)
+                if leading { marked.insert(marker, at: 0) }
+                if trailing { marked.append(marker) }
+            }
             attributedText = marked
         }
         guard let storage = textView.textStorage, !storage.isEqual(to: attributedText) else { return }
         // Updating the font, highlight or colors can move an existing double-click
         // selection to the end. TextKit ranges are offsets into the UTF-16 string.
-        let selection = storage.string.utf16.elementsEqual(text.utf16) ? textView.selectedRanges : nil
+        let selection = storage.string.utf16.elementsEqual(attributedText.string.utf16) ? textView.selectedRanges : nil
         storage.setAttributedString(attributedText)
         if let selection, textView.selectedRanges != selection {
             textView.selectedRanges = selection
@@ -3182,6 +3282,21 @@ private final class SelectableTextContainerView: NSView {
         cachedMeasurement = nil
         invalidateIntrinsicContentSize()
         needsLayout = true
+    }
+
+    // Keep display-only ellipses out of the user's selection and clipboard.
+    func textView(
+        _ textView: NSTextView,
+        willChangeSelectionFromCharacterRanges oldRanges: [NSValue],
+        toCharacterRanges newRanges: [NSValue]
+    ) -> [NSValue] {
+        guard let selectableRange else { return newRanges }
+        return newRanges.map { value in
+            let range = value.rangeValue
+            let start = min(max(range.location, selectableRange.location), NSMaxRange(selectableRange))
+            let end = min(NSMaxRange(range), NSMaxRange(selectableRange))
+            return NSValue(range: NSRange(location: start, length: max(0, end - start)))
+        }
     }
 
     func measuredSize(forWidth width: CGFloat) -> CGSize {
@@ -3252,6 +3367,7 @@ private final class SelectableTextContainerView: NSView {
     }
 
     private func configureTextView() {
+        textView.delegate = self
         textView.isEditable = false
         textView.isSelectable = true
         textView.isRichText = false
@@ -3475,7 +3591,7 @@ private final class EditableParagraphTextContainerView: NSView {
     }
 
     private func focusTextView() {
-        guard let window else { return }
+        guard let window, window.canBecomeKey else { return }
         window.makeKey()
         window.makeFirstResponder(textView)
     }

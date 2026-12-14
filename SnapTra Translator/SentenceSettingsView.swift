@@ -11,6 +11,12 @@ import SwiftUI
 struct SentenceRequestModeView: View {
     @ObservedObject var settings: SettingsStore
 
+    private var contextRecipients: [String] {
+        settings.initialSentenceTranslationSources
+            .filter { !$0.isNative }
+            .map { settings.sentenceDestination($0.type) }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Picker(L("Translation requests"), selection: $settings.requestsSentenceTranslationsInParallel) {
@@ -25,6 +31,16 @@ struct SentenceRequestModeView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            let recipients = contextRecipients
+            if !recipients.isEmpty {
+                Text(L(
+                    "View Context automatically sends even partial text to %@. Screenshots stay on your Mac.",
+                    recipients.joined(separator: ", ")
+                ))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

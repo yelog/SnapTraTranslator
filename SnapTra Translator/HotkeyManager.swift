@@ -166,6 +166,8 @@ final class HotkeyManager {
     func start(singleKey: SingleKey) {
         stop()
         activeSingleKey = singleKey
+        // Tests inject modifier events directly. Never react to the user's keyboard.
+        guard !ProcessInfo.isRunningTests else { return }
         let monitorGeneration = UUID()
         self.monitorGeneration = monitorGeneration
         Self.logger.debug(

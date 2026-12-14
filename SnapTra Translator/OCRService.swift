@@ -41,6 +41,26 @@ final class OCRService {
         return OCRService.extractWords(from: observations, language: language)
     }
 
+    func recognizeWordContext(
+        in image: CGImage,
+        captureRect: CGRect,
+        language: String,
+        word: String,
+        previous: WordReadingContext
+    ) async throws -> WordReadingContext? {
+        let observations = try await recognizeObservations(in: image, language: language)
+        try Task.checkCancellation()
+        // Keep all lines for layout, but only calculate token boxes where the original word could be.
+        let candidates = observations.filter { $0.topCandidates(1).first?.string.contains(word) == true }
+        return WordReadingContext.expanded(
+            word: word,
+            previous: previous,
+            lines: Self.extractLines(from: observations),
+            words: Self.extractWords(from: candidates, language: language),
+            captureRect: captureRect
+        )
+    }
+
     func recognizeParagraphs(in image: CGImage, language: String) async throws -> [RecognizedParagraph] {
         let observations = try await recognizeObservations(in: image, language: language)
         let lines = OCRService.extractLines(from: observations)
@@ -466,7 +486,7 @@ final class OCRService {
         tokenRanges(in: text, language: language).map { String(text[$0]) }
     }
 
-    nonisolated private static func tokenRanges(
+    nonisolated static func tokenRanges(
         in text: String,
         language: String? = nil
     ) -> [Range<String.Index>] {
@@ -872,8 +892,13 @@ final class OCRService {
     }
 
     nonisolated static func mergeHorizontallyAdjacentLineFragments(
-        in lines: [RecognizedTextLine]
+        in lines: [RecognizedTextLine],
+        contextLineHeight: CGFloat? = nil
     ) -> [RecognizedTextLine] {
+        // Context strips use screen points. Allow slight baseline drift but
+        // keep a wider gutter between table cells or neighboring columns.
+        let baselineTolerance = contextLineHeight.map { $0 * 0.3 } ?? 0.005
+        let maximumGap = contextLineHeight.map { $0 * 0.8 } ?? .infinity
         let sortedLines = lines
             .map {
                 RecognizedTextLine(
@@ -883,7 +908,7 @@ final class OCRService {
             }
             .filter { !$0.text.isEmpty }
             .sorted { lhs, rhs in
-                if abs(lhs.boundingBox.midY - rhs.boundingBox.midY) > 0.005 {
+                if abs(lhs.boundingBox.midY - rhs.boundingBox.midY) > baselineTolerance {
                     return lhs.boundingBox.midY > rhs.boundingBox.midY
                 }
                 return lhs.boundingBox.minX < rhs.boundingBox.minX
@@ -893,8 +918,13 @@ final class OCRService {
 
         for line in sortedLines {
             if var previous = mergedLines.last,
+               line.boundingBox.minX - previous.boundingBox.maxX <= maximumGap,
                shouldMergeLineFragments(previous: previous, next: line) {
-                previous.text = mergedLineText(previous.text, line.text)
+                // Vision sometimes returns a separate observation for a list marker.
+                let marker = contextLineHeight != nil && previous.text.allSatisfy {
+                    $0.isPunctuation || $0.isSymbol || $0.isNumber
+                }
+                previous.text = marker ? previous.text + " " + line.text : mergedLineText(previous.text, line.text)
                 previous.boundingBox = previous.boundingBox.union(line.boundingBox)
                 mergedLines[mergedLines.count - 1] = previous
             } else {

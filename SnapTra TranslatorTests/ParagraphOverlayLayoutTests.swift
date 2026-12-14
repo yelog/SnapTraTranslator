@@ -1077,6 +1077,20 @@ final class ParagraphOverlayLayoutTests: XCTestCase {
         XCTAssertEqual(shortFrame.minY, longFrame.minY)
     }
 
+    func testWordContextKeepsItsAnchorWhenTheRecognizedLineWidens() {
+        let screen = CGRect(x: 0, y: 0, width: 1040, height: 800)
+        let anchor = CGPoint(x: 600, y: 680)
+        let size = CGSize(width: 500, height: 180)
+        for source in [CGRect(x: 340, y: 670, width: 520, height: 20),
+                       CGRect(x: 50, y: 650, width: 900, height: 40)] {
+            let layout = ParagraphOverlayLayout(screenFrame: screen, anchor: anchor, sourceRect: source)
+            let frame = layout.frame(for: size, centersOnAnchor: true)
+            XCTAssertEqual(frame.midX, anchor.x)
+            XCTAssertLessThan(frame.maxY, source.minY)
+            XCTAssertEqual(layout.frame(for: size).minX, source.minX)
+        }
+    }
+
     func testParagraphReadingCardStaysBelowWhenThereIsMoreRoomBelow() {
         let sourceRect = CGRect(x: 200, y: 680, width: 400, height: 40)
         let layout = ParagraphOverlayLayout(

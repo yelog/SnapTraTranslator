@@ -799,7 +799,7 @@ final class ImageTranslationServiceTests: XCTestCase {
     }
 }
 
-private final class MockLLMURLProtocol: URLProtocol {
+final class MockLLMURLProtocol: URLProtocol {
     enum Error: Swift.Error {
         case missingHandler
         case unexpectedURL
@@ -836,7 +836,7 @@ private final class MockLLMURLProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
-private extension URLSession {
+extension URLSession {
     static var mockLLM: URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [MockLLMURLProtocol.self]
@@ -844,7 +844,7 @@ private extension URLSession {
     }
 }
 
-private extension URLRequest {
+extension URLRequest {
     func jsonBody() throws -> [String: Any] {
         let data: Data
         if let httpBody {
@@ -861,7 +861,7 @@ private extension URLRequest {
         return json
     }
 
-    func rawBody() throws -> Data {
+    fileprivate func rawBody() throws -> Data {
         if let httpBody {
             return httpBody
         }

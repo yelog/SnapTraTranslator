@@ -189,7 +189,7 @@
             <img src="app-icon.png" alt="SnapTra Translator" class="app-icon">
             <h1>Privacy Policy</h1>
             <p class="subtitle">SnapTra Translator</p>
-            <span class="last-updated">Updated December 13, 2026</span>
+            <span class="last-updated">Updated December 14, 2026</span>
         </header>
 
         <div class="content">
@@ -202,6 +202,7 @@
                 <p>Screen lookup and region translation use Screen Recording permission. SnapTra captures frames for recognition or image translation when you use these features. It does not build a library of screen recordings.</p>
                 <ul>
                     <li>Word lookup captures a small area around the pointer. Continuous mode repeats this as you move.</li>
+                    <li>When you choose View Context, SnapTra may capture a wider area around the word to recognize the sentence or list item on your Mac. This feature sends no screenshots to translators.</li>
                     <li>Double-tapping left Control selects a region by default. Manual selection captures that region. Automatic paragraph detection captures the display under the pointer on your Mac to locate a line or paragraph.</li>
                     <li>The GitHub download can use Accessibility to read selections in compatible apps and, in some cases, text under the pointer. Optional clipboard fallback can simulate Copy and temporarily use the system clipboard when direct access fails. Direct builds with the beta replacement command attempt to change a selection only when you request it. In-place display draws over the screen without editing the document.</li>
                     <li>The Mac App Store build does not directly read or replace selections in other apps. Both builds offer OCR. You can revoke permissions in System Settings → Privacy &amp; Security.</li>
@@ -213,6 +214,7 @@
                 <ul>
                     <li>System translation, the system voice and installed offline dictionaries process queries on your Mac. On a new installation, sentence translation defaults to Apple on macOS 15 or later and needs the corresponding language packs. On macOS 14, it defaults to Youdao online.</li>
                     <li>Online dictionaries receive the word. Online translators and custom models receive the text to translate and necessary parameters such as the languages. Online voices receive the text to speak. Automatic pronunciation and continuous lookup may send repeated requests. Parallel translation sends the same passage to multiple services.</li>
+                    <li>View Context automatically translates the text once local recognition finishes, even if only part of the passage was recognized. The same applies when you select a new area or submit edits. If your settings include an online translator or custom model for that request, it receives the text without another prompt.</li>
                     <li>Custom models use your configured endpoint. Even a server running on your Mac may forward requests. Check the endpoint and provider terms. Providers receive network information needed to connect and apply their own retention and privacy practices.</li>
                     <li>Image translation is off by default. When you configure and use Baidu image translation, SnapTra sends the selected image or a crop of the automatically detected line or paragraph to the configured endpoint. The image may include more than text. The display capture used for automatic detection is cropped on your Mac before sending.</li>
                 </ul>
@@ -221,7 +223,8 @@
             <div class="section">
                 <h2>Limiting online queries</h2>
                 <p>In versions with On-device queries only, enabling it pauses online dictionaries, online translation, all custom models and image uploads. Speech uses the system voice. If a local service cannot handle a query, SnapTra does not switch to an online service. The setting does not prevent updates or dictionary and language downloads. It cannot recall requests already sent.</p>
-                <p>Versions with View Sentence show the excerpt and recipients before sending it to external translators. Compare on demand starts with the first available enabled service. Another service receives text when you select it. Versions with image preview let you cancel or change the area before each upload. Earlier versions may send the region directly, query enabled services in parallel or test latency with sample text when you open settings. Check which controls your installed version provides.</p>
+                <p>Check Settings → Service → Sentence for the services used by View Context and other text translations. Compare on demand starts with the first available enabled service. Another service receives text when you select it. Request in parallel uses all available enabled services. On-device queries only excludes online services and custom models in both modes.</p>
+                <p>Earlier versions with View Sentence may ask for confirmation before translating context. Versions with image preview let you cancel or change the area before each upload. Earlier versions may send the region directly, query enabled services in parallel or test latency with sample text when you open settings. Check which controls your installed version provides.</p>
             </div>
 
             <div class="section">
