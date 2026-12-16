@@ -12,6 +12,9 @@ struct PermissionStatus: Equatable {
 @MainActor
 final class PermissionManager: ObservableObject {
     private var requestedScreenRecording = false
+    #if DIRECT_DISTRIBUTION
+    private let guide = PermissionGuide()
+    #endif
 
     @Published private(set) var status: PermissionStatus = PermissionStatus(
         screenRecording: false,
@@ -32,6 +35,11 @@ final class PermissionManager: ObservableObject {
         if status != refreshed {
             status = refreshed
         }
+        #if DIRECT_DISTRIBUTION
+        if guide.target?.isGranted(in: refreshed) == true {
+            guide.stop()
+        }
+        #endif
     }
 
     func requestScreenRecording() {
@@ -40,9 +48,16 @@ final class PermissionManager: ObservableObject {
     }
 
     func requestAndOpenScreenRecording() {
+        #if DIRECT_DISTRIBUTION
+        // Recovery actions explicitly ask to check Settings, including after
+        // an earlier denial when the system no longer presents a prompt.
+        if !requestedScreenRecording { requestScreenRecording() }
+        openGuide(.screenRecording)
+        #else
         requestScreenRecording()
         openScreenRecordingSettings()
         refreshAfterDelay()
+        #endif
     }
 
     func requestAccessibility() {
@@ -52,6 +67,9 @@ final class PermissionManager: ObservableObject {
     }
 
     func requestAndOpenAccessibility() {
+        #if DIRECT_DISTRIBUTION
+        openGuide(.accessibility)
+        #else
         guard !accessibilityStatus() else {
             openAccessibilitySettings()
             refreshAfterDelay()
@@ -66,8 +84,58 @@ final class PermissionManager: ObservableObject {
         refreshAfterDelay()
         refreshAfterDelay(seconds: 1.5)
         refreshAfterDelay(seconds: 3.0)
+        #endif
     }
 
+    #if DIRECT_DISTRIBUTION
+    // Let the native prompt's own Open System Settings button take the user
+    // there. When no prompt is shown the guide also offers an explicit link.
+    func requestWithGuide(_ target: PermissionGuideTarget) {
+        guide.stop()
+        guard !target.isGranted else {
+            refreshStatus()
+            return
+        }
+        watchForGrant(target)
+        switch target {
+        case .screenRecording: requestScreenRecording()
+        case .accessibility: requestAccessibility()
+        }
+    }
+
+    func dismissGuide() {
+        guide.stop()
+    }
+
+    func openGuide(_ target: PermissionGuideTarget) {
+        guide.stop()
+        guard !target.isGranted else {
+            refreshStatus()
+            return
+        }
+        if target == .screenRecording { requestedScreenRecording = true }
+        guard openPrivacyPane(anchor: target.anchor) else {
+            let alert = NSAlert()
+            alert.messageText = L("Open System Settings")
+            alert.informativeText = target.manualInstructions
+            alert.runModal()
+            return
+        }
+        watchForGrant(target)
+    }
+
+    private func watchForGrant(_ target: PermissionGuideTarget) {
+        guide.start(target) { [weak self] in
+            guard let self else { return }
+            var updated = self.status
+            switch target {
+            case .screenRecording: updated.screenRecording = true
+            case .accessibility: updated.accessibility = true
+            }
+            if self.status != updated { self.status = updated }
+        }
+    }
+    #else
     func openScreenRecordingSettings() {
         openPrivacyPane(anchor: "Privacy_ScreenCapture")
     }
@@ -75,11 +143,12 @@ final class PermissionManager: ObservableObject {
     func openAccessibilitySettings() {
         openPrivacyPane(anchor: "Privacy_Accessibility")
     }
+    #endif
 
-    private func openPrivacyPane(anchor: String) {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + anchor) {
-            NSWorkspace.shared.open(url)
-        }
+    @discardableResult
+    private func openPrivacyPane(anchor: String) -> Bool {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + anchor) else { return false }
+        return NSWorkspace.shared.open(url)
     }
 
     private func screenRecordingStatus() async -> Bool {

@@ -19,6 +19,11 @@ final class CaptureExclusionRegistry {
         register(windowNumber: window.windowNumber)
     }
 
+    func unregister(_ window: NSWindow) {
+        guard windowNumbers.remove(window.windowNumber) != nil else { return }
+        generation &+= 1
+    }
+
     func register(windowNumber: Int) {
         guard windowNumber > 0 else { return }
         guard windowNumbers.insert(windowNumber).inserted else { return }

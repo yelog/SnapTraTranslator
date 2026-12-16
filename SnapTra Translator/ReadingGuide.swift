@@ -102,6 +102,9 @@ struct ReadingGuideView: View {
     @State private var prefersDefinitions = false
     @State private var hoveringExample = false
     @State private var showNextStep = false
+    #if DIRECT_DISTRIBUTION
+    @State private var requestedPermissions: Set<PermissionGuideTarget> = []
+    #endif
 
     private var guide: ReadingGuide { ReadingGuide(settings: model.settings) }
     // Avoid moving the OCR target from under the pointer mid-gesture.
@@ -146,6 +149,11 @@ struct ReadingGuideView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .onChange(of: pair) { _, _ in prefersDefinitions = false }
+        #if DIRECT_DISTRIBUTION
+        .onChange(of: selectedText) { _, _ in model.permissions.dismissGuide() }
+        .onChange(of: completed) { _, _ in model.permissions.dismissGuide() }
+        .onDisappear { model.permissions.dismissGuide() }
+        #endif
         .onChange(of: model.overlayState) { _, state in
             guard showExample || showNextStep, ReadingGuide.hasUsableResult(state) else { return }
             if case .result = state {
@@ -207,10 +215,34 @@ struct ReadingGuideView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            #if DIRECT_DISTRIBUTION
+            permissionAction(.screenRecording, title: L("Enable Screen Lookup"))
+            #else
             Button(L("Enable Screen Lookup")) { model.permissions.requestAndOpenScreenRecording() }
                 .buttonStyle(.borderedProminent)
+            #endif
         }
     }
+
+    #if DIRECT_DISTRIBUTION
+    @ViewBuilder
+    private func permissionAction(_ target: PermissionGuideTarget, title: String) -> some View {
+        if requestedPermissions.contains(target) || target.destination() == .appSelection {
+            Text(target.manualInstructions)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(L("Open System Settings")) { model.permissions.openGuide(target) }
+                .buttonStyle(.borderedProminent)
+        } else {
+            Button(title) {
+                requestedPermissions.insert(target)
+                model.permissions.requestWithGuide(target)
+            }
+            .buttonStyle(.borderedProminent)
+        }
+    }
+    #endif
 
     private var sameLanguageChoice: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -300,14 +332,23 @@ struct ReadingGuideView: View {
                 Text(L("Select text in another app, point to the selection and press %@.", guide.key.title))
                     .fixedSize(horizontal: false, vertical: true)
             } else {
+                #if DIRECT_DISTRIBUTION
+                Label(PermissionGuideTarget.accessibility.destination().title, systemImage: "figure.wave")
+                    .font(.headline)
+                #else
                 Label(L("Accessibility"), systemImage: "figure.wave")
                     .font(.headline)
+                #endif
                 Text(L("Allow SnapTra to read selected text in other apps. Screen Recording is optional for this task."))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                #if DIRECT_DISTRIBUTION
+                permissionAction(.accessibility, title: L("Enable"))
+                #else
                 Button(L("Enable Accessibility")) { model.permissions.requestAndOpenAccessibility() }
                     .buttonStyle(.borderedProminent)
+                #endif
             }
             Divider()
             Toggle(L("Clipboard Fallback"), isOn: $model.settings.selectedTextClipboardFallback)

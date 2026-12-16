@@ -23,6 +23,8 @@
 		E1A444444444444444444444 /* SelectedTextReplacementCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B444444444444444444444 /* SelectedTextReplacementCoordinatorTests.swift */; };
 		E1A222222222222222222222 /* OCRParagraphGroupingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B222222222222222222222 /* OCRParagraphGroupingTests.swift */; };
 		E1A333333333333333333333 /* ParagraphOverlayLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B333333333333333333333 /* ParagraphOverlayLayoutTests.swift */; };
+		E1A777777777777777777777 /* PermissionGuideLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B777777777777777777777 /* PermissionGuideLayoutTests.swift */; };
+		E1A888888888888888888888 /* PermissionGuideTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B888888888888888888888 /* PermissionGuideTests.swift */; };
 		4C24F20D53D34AAB80E8CF5A /* SentenceReadingCardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DDCD072E34E4F5EB0B80541 /* SentenceReadingCardTests.swift */; };
 		E1A666666666666666666666 /* OCRRecognitionExecutorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B666666666666666666666 /* OCRRecognitionExecutorTests.swift */; };
 /* End PBXBuildFile section */
@@ -55,6 +57,8 @@
 		E1B444444444444444444444 /* SelectedTextReplacementCoordinatorTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SelectedTextReplacementCoordinatorTests.swift; sourceTree = "<group>"; };
 		E1B222222222222222222222 /* OCRParagraphGroupingTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OCRParagraphGroupingTests.swift; sourceTree = "<group>"; };
 		E1B333333333333333333333 /* ParagraphOverlayLayoutTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ParagraphOverlayLayoutTests.swift; sourceTree = "<group>"; };
+		E1B777777777777777777777 /* PermissionGuideLayoutTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PermissionGuideLayoutTests.swift; sourceTree = "<group>"; };
+		E1B888888888888888888888 /* PermissionGuideTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PermissionGuideTests.swift; sourceTree = "<group>"; };
 		5DDCD072E34E4F5EB0B80541 /* SentenceReadingCardTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SentenceReadingCardTests.swift; sourceTree = "<group>"; };
 		E1B666666666666666666666 /* OCRRecognitionExecutorTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OCRRecognitionExecutorTests.swift; sourceTree = "<group>"; };
 		E1D111111111111111111111 /* SnapTra Translator Direct.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; name = "SnapTra Translator Direct.app"; path = "SnapTra Translator.app"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -144,6 +148,8 @@
 				E1B222222222222222222222 /* OCRParagraphGroupingTests.swift */,
 				E1B666666666666666666666 /* OCRRecognitionExecutorTests.swift */,
 				E1B333333333333333333333 /* ParagraphOverlayLayoutTests.swift */,
+				E1B777777777777777777777 /* PermissionGuideLayoutTests.swift */,
+				E1B888888888888888888888 /* PermissionGuideTests.swift */,
 				5DDCD072E34E4F5EB0B80541 /* SentenceReadingCardTests.swift */,
 			);
 			path = "SnapTra TranslatorTests";
@@ -333,6 +339,8 @@
 				E1A222222222222222222222 /* OCRParagraphGroupingTests.swift in Sources */,
 				E1A666666666666666666666 /* OCRRecognitionExecutorTests.swift in Sources */,
 				E1A333333333333333333333 /* ParagraphOverlayLayoutTests.swift in Sources */,
+				E1A777777777777777777777 /* PermissionGuideLayoutTests.swift in Sources */,
+				E1A888888888888888888888 /* PermissionGuideTests.swift in Sources */,
 				4C24F20D53D34AAB80E8CF5A /* SentenceReadingCardTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

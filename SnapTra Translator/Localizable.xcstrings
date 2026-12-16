@@ -3459,6 +3459,41 @@
         }
       }
     },
+    "Device Control and Data Access" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Device Control and Data Access"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスの制御とデータへのアクセス"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "기기 제어 및 데이터 접근"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备控制和数据访问"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "裝置控制和資料取用"
+          }
+        }
+      }
+    },
     "Dictionary" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -3932,6 +3967,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "拖動手柄以重新排序查詢優先級。第一個啟用的字典將首先被查詢。"
+          }
+        }
+      }
+    },
+    "Drag to add" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drag to add"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ドラッグして追加"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "드래그하여 추가"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拖动添加"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拖曳加入"
           }
         }
       }
@@ -6301,6 +6371,76 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "本機模式已暫停圖片翻譯。請改用文字浮窗。"
+          }
+        }
+      }
+    },
+    "In %@, click + to add SnapTra and choose the apps you want to translate from." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In %@, click + to add SnapTra and choose the apps you want to translate from."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」で「＋」をクリックしてSnapTraを追加し、翻訳元のアプリを選んでください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‘%@’에서 +를 클릭해 SnapTra를 추가하고 번역할 텍스트가 있는 앱을 선택하세요."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在「%@」中点「＋」添加 SnapTra，再选择允许它读取选中文本的应用。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在「%@」中按一下「＋」加入 SnapTra，再選擇允許它讀取所選文字的 App。"
+          }
+        }
+      }
+    },
+    "In System Settings, go to Privacy & Security → %@ and enable SnapTra Translator." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In System Settings, go to Privacy & Security → %@ and enable SnapTra Translator."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "システム設定で「プライバシーとセキュリティ」→「%@」を開き、SnapTra Translatorをオンにしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "시스템 설정에서 ‘개인정보 보호 및 보안’ → ‘%@’로 이동해 SnapTra Translator를 켜세요."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在系统设置中前往「隐私与安全」→「%@」，开启 SnapTra Translator。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在「系統設定」中前往「隱私權與安全性」→「%@」，開啟 SnapTra Translator。"
           }
         }
       }
@@ -8875,6 +9015,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打開設定"
+          }
+        }
+      }
+    },
+    "Open System Settings" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open System Settings"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "システム設定を開く"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "시스템 설정 열기"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开系统设置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打開系統設定"
           }
         }
       }
@@ -11496,6 +11671,41 @@
         }
       }
     },
+    "Screen & System Audio Recording" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Screen & System Audio Recording"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画面収録とシステムオーディオ録音"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "화면 및 시스템 오디오 녹음"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "录屏与系统录音"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "螢幕與系統錄音"
+          }
+        }
+      }
+    },
     "Screen capture is limited to the area you select." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -13156,6 +13366,41 @@
         }
       }
     },
+    "System & App Protection Override" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "System & App Protection Override"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "システムとアプリの保護の上書き"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "시스템 및 앱 보호 기능 오버라이드"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "系统与 App 保护覆盖"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "覆蓋系統與 App 防護"
+          }
+        }
+      }
+    },
     "System built-in, works offline" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -14804,6 +15049,76 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "關閉單字學習？"
+          }
+        }
+      }
+    },
+    "Turn on SnapTra in %@. If it’s missing, click + and drag the icon into the file picker." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn on SnapTra in %@. If it’s missing, click + and drag the icon into the file picker."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」でSnapTraをオンにしてください。見つからない場合は「＋」をクリックし、ファイル選択画面にアイコンをドラッグしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‘%@’에서 SnapTra를 켜세요. 목록에 없으면 +를 클릭하고 아이콘을 파일 선택 창으로 드래그하세요."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在「%@」中开启 SnapTra。若列表中没有，点「＋」后将图标拖入文件选择窗口。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在「%@」中開啟 SnapTra。若列表中找不到，請按一下「＋」，再將圖示拖入檔案選擇視窗。"
+          }
+        }
+      }
+    },
+    "Turn on SnapTra in %@. If it’s missing, drag the icon into the list or click +." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn on SnapTra in %@. If it’s missing, drag the icon into the list or click +."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」でSnapTraをオンにしてください。見つからない場合は、アイコンをリストにドラッグするか、「＋」をクリックしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‘%@’에서 SnapTra를 켜세요. 목록에 없으면 아이콘을 목록으로 드래그하거나 +를 클릭하세요."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在「%@」中开启 SnapTra。若列表中没有，将图标拖入列表或点「＋」。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在「%@」中開啟 SnapTra。若列表中找不到，請將圖示拖入列表或按一下「＋」。"
           }
         }
       }
