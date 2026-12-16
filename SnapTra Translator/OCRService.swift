@@ -482,6 +482,19 @@ final class OCRService {
 
     nonisolated private static let letterSet = CharacterSet.letters
 
+    /// Manual input must cover a whole word, including contractions and hyphenated compounds.
+    nonisolated static func isSingleWord(_ text: String, language: String) -> Bool {
+        guard !text.isEmpty, !text.contains(where: \.isWhitespace) else { return false }
+        let ranges = tokenizerWordRanges(in: text, language: language)
+        guard ranges.first?.lowerBound == text.startIndex, ranges.last?.upperBound == text.endIndex,
+              ranges.allSatisfy({ text[$0].contains(where: \.isLetter) }) else {
+            return false
+        }
+        return zip(ranges, ranges.dropFirst()).allSatisfy { left, right in
+            text[left.upperBound..<right.lowerBound] == "-"
+        }
+    }
+
     nonisolated static func tokenTexts(in text: String, language: String? = nil) -> [String] {
         tokenRanges(in: text, language: language).map { String(text[$0]) }
     }

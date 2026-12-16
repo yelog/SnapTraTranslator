@@ -201,6 +201,7 @@ struct ParagraphOverlayContent: Equatable {
             if oldValue != originalText {
                 ocrStructure = nil
                 readingContext = nil
+                manualWord = nil
             }
         }
     }
@@ -219,7 +220,9 @@ struct ParagraphOverlayContent: Equatable {
     var isManualTextEntry: Bool
     var imageTranslationUsed: Bool
     var pendingImage: PendingImageTranslation?
-    var entryReason: ManualEntryReason = .noText
+    // Keep the manual origin even after a sentence has replaced the initial input form.
+    var entryReason: ManualEntryReason?
+    var manualWord: OverlayContent?
     var contextWord: OverlayContent?
     var readingContext: WordReadingContext?
     var isExpandingContext = false
@@ -233,7 +236,7 @@ struct ParagraphOverlayContent: Equatable {
     }
 
     var isEditingUntranslatedText: Bool {
-        isManualInputFallback && sourceLanguageIdentifier == nil && requestedResults.isEmpty
+        isManualInputFallback && manualWord == nil && sourceLanguageIdentifier == nil && requestedResults.isEmpty
     }
 
     var hasMultipleTranslationSources: Bool {
@@ -296,6 +299,7 @@ struct ParagraphOverlayContent: Equatable {
         self.isRetranslating = isRetranslating
         self.isManualInputFallback = isManualInputFallback
         self.isManualTextEntry = isManualTextEntry
+        self.entryReason = isManualTextEntry ? .noText : nil
         self.imageTranslationUsed = imageTranslationUsed
     }
 }
@@ -358,6 +362,14 @@ enum OverlayState: Equatable {
     case paragraphResult(ParagraphOverlayContent)
     case error(String)
     case noWord
+
+    var wordResult: OverlayContent? {
+        switch self {
+        case .result(let word): return word
+        case .paragraphResult(let paragraph): return paragraph.manualWord
+        default: return nil
+        }
+    }
 
     var wordForRegionReselection: OverlayContent? {
         switch self {
@@ -1018,13 +1030,7 @@ final class AppModel: ObservableObject {
     func playOverlayPronunciation(kind: OverlayPronunciationKind) {
         switch kind {
         case .word:
-            let content: OverlayContent?
-            if case .result(let result) = overlayState {
-                content = result
-            } else {
-                content = paragraphWordContent
-            }
-            guard let content else { return }
+            guard let content = overlayState.wordResult ?? paragraphWordContent else { return }
             speakOverlayText(content.word, kind: kind, languageIdentifier: content.sourceLanguageIdentifier)
         case .sentence:
             guard case .paragraphResult(let content) = overlayState, !content.isExpandingContext, !content.isEditingContext,
@@ -1856,7 +1862,7 @@ final class AppModel: ObservableObject {
                 paragraphWordWindowController.setInteractive(true, requestsKeyboardFocus: false)
             }
         } else {
-            updateOverlay(state: .result(initialContent), anchor: anchor)
+            presentWordResult(initialContent, anchor: anchor)
         }
 
         await LearningLookupPersistenceCoordinator.run(
@@ -2676,7 +2682,8 @@ final class AppModel: ObservableObject {
         guard !selectedTextReplacementCoordinator.isBusy, case .paragraphResult(let previous) = overlayState,
               !previous.isExpandingContext,
               previous.originalText != text else { return }
-        if !previous.isManualTextEntry && !previous.isEditingUntranslatedText {
+        // A submitted word may still be waiting for its task to publish the first result.
+        if lookupTask != nil || !previous.isEditingUntranslatedText {
             cancelActiveLookupWork()
         }
         clearSelectedTextReplacementSession()
@@ -2927,14 +2934,32 @@ final class AppModel: ObservableObject {
         }
 
         let languagePair: LookupLanguagePair
-        if let sourceIdentifier = content.sourceLanguageIdentifier,
-           let targetIdentifier = content.selectedTargetLanguageIdentifier {
+        if let sourceIdentifier = content.manualWord?.sourceLanguageIdentifier ?? content.sourceLanguageIdentifier,
+           let targetIdentifier = content.manualWord?.targetLanguageIdentifier ?? content.selectedTargetLanguageIdentifier {
             languagePair = LookupLanguagePair.fixed(
                 sourceIdentifier: sourceIdentifier,
                 targetIdentifier: targetIdentifier
             )
         } else {
             languagePair = resolveParagraphLanguagePair(for: originalText)
+        }
+
+        if content.entryReason != nil, content.contextWord == nil,
+           content.manualWord != nil || OCRService.isSingleWord(originalText, language: languagePair.sourceIdentifier) {
+            cancelActiveLookupWork(outcome: .superseded)
+            let lookupID = UUID()
+            activeLookupID = lookupID
+            activeLookupMode = .ocrSentence
+            let anchor = overlayAnchor
+            lookupTask = Task { [weak self] in
+                await self?.performWordLookup(
+                    word: originalText,
+                    languagePair: languagePair,
+                    lookupID: lookupID,
+                    anchor: anchor
+                )
+            }
+            return
         }
 
         translateCurrentParagraphOriginal(
@@ -2983,6 +3008,7 @@ final class AppModel: ObservableObject {
             content.serviceResults = sources.filter { !$0.isNative }.map { makeServiceTranslationResult(for: $0) }
             content.ocrStructure = ocrStructure
             content.isManualTextEntry = false
+            content.manualWord = nil
             content.sourceLanguageIdentifier = languagePair.sourceIdentifier
             content.selectedTargetLanguageIdentifier = selectedTargetLanguageIdentifier
             content.languageOptions = paragraphLanguageOptions(for: languagePair)
@@ -3512,6 +3538,17 @@ final class AppModel: ObservableObject {
             paragraphWordContent = content
             paragraphWordWindowController.refreshLayoutIfNeeded()
         } else {
+            presentWordResult(content, anchor: anchor)
+        }
+    }
+
+    private func presentWordResult(_ content: OverlayContent, anchor: CGPoint) {
+        if activeLookupMode == .ocrSentence, case .paragraphResult(var paragraph) = overlayState,
+           paragraph.entryReason != nil {
+            paragraph.isManualTextEntry = true
+            paragraph.manualWord = content
+            updateOverlay(state: .paragraphResult(paragraph), anchor: anchor)
+        } else {
             updateOverlay(state: .result(content), anchor: anchor)
         }
     }
@@ -3520,8 +3557,8 @@ final class AppModel: ObservableObject {
         if paragraphWordLookupID == lookupID {
             return paragraphWordContent
         }
-        guard activeLookupID == lookupID, case .result(let content) = overlayState else { return nil }
-        return content
+        guard activeLookupID == lookupID else { return nil }
+        return overlayState.wordResult
     }
 
     nonisolated static func primaryTranslationStateAfterDictionaryUpdate(

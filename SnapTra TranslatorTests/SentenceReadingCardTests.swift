@@ -718,10 +718,6 @@ final class SentenceReadingCardTests: XCTestCase {
         XCTAssertTrue(model.isParagraphOverlayPinned)
         let window = try XCTUnwrap(model.overlayWindowController.window)
         let root = try XCTUnwrap(window.contentView)
-        func textViews(in view: NSView) -> [WordLookupTextView] {
-            if let text = view as? WordLookupTextView { return [text] }
-            return view.subviews.flatMap(textViews)
-        }
         func waitForLayout(_ settled: () -> Bool) async throws {
             let deadline = ContinuousClock.now + .seconds(1)
             while !settled(), ContinuousClock.now < deadline {
@@ -1655,9 +1651,158 @@ extension SentenceReadingCardTests {
         model.openManualTranslation()
         guard case .paragraphResult(let manual) = model.overlayState else { return XCTFail("Missing menu input") }
         XCTAssertTrue(manual.isManualTextEntry)
-        XCTAssertNil(manual.entryReason.message)
+        XCTAssertEqual(manual.entryReason, .menu)
+        XCTAssertNil(manual.entryReason?.message)
         XCTAssertTrue(model.overlayWindowController.isVisible)
         XCTAssertNil(model.activePronunciationRequest)
+    }
+
+    func testManualInputRequiresOneWholeWord() {
+        for word in ["page", "café", "don't", "well-known", "H2O"] {
+            XCTAssertTrue(OCRService.isSingleWord(word, language: "en"), word)
+        }
+        for text in ["", "123", "!", "page.", "page one", "first\npage", "example.com", "one/two", "👋-page"] {
+            XCTAssertFalse(OCRService.isSingleWord(text, language: "en"), text)
+        }
+        XCTAssertTrue(OCRService.isSingleWord("页面", language: "zh-Hans"))
+        XCTAssertFalse(OCRService.isSingleWord("我爱你", language: "zh-Hans"))
+    }
+
+    func testManualRecoveryLooksUpWordsInlineAndCanSwitchBackAndForth() async throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        model.settings.keepWordOverlayAfterTap = true
+        model.settings.selectedTextTranslationEnabled = false
+        model.settings.playWordPronunciation = false
+        model.settings.copyWord = false
+        model.settings.sourceLanguage = "en"
+        model.settings.targetLanguage = "en"
+        model.settings.dictionarySources = [.init(id: UUID(), name: "System", type: .system, isEnabled: true)]
+        model.settings.sentenceTranslationSources = [.init(id: UUID(), type: .native, isEnabled: true)]
+        model.handleHotkeyTrigger()
+        let anchor = CGPoint(x: 360, y: 360)
+        model.recordWordFailure(.noWord, lookupID: try XCTUnwrap(model.activeLookupID), anchor: anchor)
+        model.handleHotkeyTapRelease()
+
+        func submitWord(_ input: String) async throws -> OverlayContent {
+            model.updateParagraphOriginalText(input)
+            model.submitParagraphOriginalText()
+            let deadline = ContinuousClock.now + .seconds(3)
+            while model.overlayState.wordResult?.hasPendingResults != false, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            if case .paragraphResult(let panel) = model.overlayState {
+                XCTAssertEqual(panel.originalText, input)
+                XCTAssertFalse(panel.isEditingUntranslatedText)
+                XCTAssertFalse(panel.canRequestComparison)
+                XCTAssertTrue(panel.requestedResults.isEmpty)
+            } else {
+                XCTFail("Expected the original manual panel to stay open")
+            }
+            XCTAssertNil(model.paragraphWordContent)
+            XCTAssertEqual(model.overlayAnchor, anchor)
+            return try XCTUnwrap(model.overlayState.wordResult)
+        }
+
+        let word = try await submitWord("  page\n")
+        XCTAssertEqual(word.word, "page")
+        XCTAssertEqual(word.primaryTranslationState, .ready("page", isFallback: false))
+        XCTAssertEqual(word.dictionarySections.map(\.sourceType), [.system])
+        XCTAssertFalse(word.hasPendingResults)
+        XCTAssertEqual(word.lookupID, model.activeLookupID)
+
+        model.updateParagraphOriginalText("next page")
+        XCTAssertNil(model.overlayState.wordResult)
+        XCTAssertNil(model.activeLookupID)
+        model.submitParagraphOriginalText()
+        guard case .paragraphResult(let sentence) = model.overlayState else { return XCTFail("Missing sentence") }
+        XCTAssertEqual(sentence.requestedResults.map(\.sourceType), [.native])
+        XCTAssertNil(sentence.manualWord)
+        let next = try await submitWord("book")
+        XCTAssertEqual(next.word, "book")
+        XCTAssertNotEqual(next.lookupID, word.lookupID)
+
+        model.changeWordSource(to: "fr", lookupID: try XCTUnwrap(next.lookupID))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while model.overlayState.wordResult?.lookupID == next.lookupID, ContinuousClock.now < deadline {
+            await Task.yield()
+        }
+        guard case .paragraphResult(let corrected) = model.overlayState else { return XCTFail("Lost editor") }
+        XCTAssertEqual(corrected.manualWord?.sourceLanguageIdentifier, "fr")
+        XCTAssertEqual(corrected.manualWord?.historyLookup, next.historyLookup)
+    }
+
+    func testEditBeforeManualWordTaskStartsInvalidatesSubmission() async throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        model.settings.copyWord = false
+        model.settings.playWordPronunciation = false
+        model.settings.dictionarySources = []
+        model.openManualTranslation()
+        let initialID = model.activeLookupID
+        let window = try XCTUnwrap(model.overlayWindowController.window)
+        let editor = try XCTUnwrap(textViews(in: XCTUnwrap(window.contentView)).first(where: \.isEditable))
+        editor.insertText("page", replacementRange: NSRange(location: 0, length: 0))
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertNotEqual(try XCTUnwrap(model.activeLookupID), initialID)
+        model.updateParagraphOriginalText("pages")
+        await Task.yield()
+        XCTAssertNil(model.activeLookupID)
+        guard case .paragraphResult(let panel) = model.overlayState else { return XCTFail("Lost editor") }
+        XCTAssertEqual(panel.originalText, "pages")
+        XCTAssertNil(panel.manualWord)
+        XCTAssertTrue(panel.isEditingUntranslatedText)
+    }
+
+    private func textViews(in view: NSView) -> [WordLookupTextView] {
+        if let text = view as? WordLookupTextView { return [text] }
+        return view.subviews.flatMap(textViews)
+    }
+
+    func testManualWordDefinitionsRenderBelowTheSameEditor() throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        model.settings.continuousTranslation = true
+        model.settings.sentencePopupSize = SentencePopupSize(width: 535, maxHeight: 540)
+        model.settings.hideOriginalTextInSentenceOverlay = true
+        model.openManualTranslation()
+        model.updateParagraphOriginalText("page")
+        guard case .paragraphResult(var panel) = model.overlayState else { return XCTFail("Missing editor") }
+        let window = try XCTUnwrap(model.overlayWindowController.window)
+        window.appearance = NSAppearance(named: .darkAqua)
+        let view = try XCTUnwrap(window.contentView)
+        model.overlayWindowController.refreshLayoutIfNeeded()
+        let editor = try XCTUnwrap(textViews(in: view).first(where: \.isEditable))
+        let entry = DictionaryEntry(
+            word: "page", phonetic: "peɪdʒ",
+            definitions: [
+                .init(partOfSpeech: "noun", field: nil, meaning: "a sheet of paper", translation: "页，页面", examples: []),
+                .init(partOfSpeech: "verb", field: nil, meaning: "to summon", translation: "呼叫，传呼", examples: []),
+            ],
+            source: .advancedDictionary, synonyms: []
+        )
+        panel.manualWord = OverlayContent(
+            word: entry.word, phonetic: entry.phonetic, primaryTranslationState: .ready("页", isFallback: false),
+            usesCompactPrimaryTranslationStyle: true, dictionarySections: [.init(sourceType: .ecdict, state: .ready(entry))],
+            sourceLanguageIdentifier: "en", targetLanguageIdentifier: "zh-Hans"
+        )
+        panel.manualWord?.lookupID = model.activeLookupID
+        model.updateOverlay(state: .paragraphResult(panel))
+        model.overlayWindowController.refreshLayoutIfNeeded()
+        window.layoutIfNeeded()
+        let texts = textViews(in: view)
+        XCTAssertTrue(texts.first(where: \.isEditable) === editor)
+        XCTAssertEqual(editor.string, "page")
+        let meaning = try XCTUnwrap(texts.first { $0.string == "页，页面" })
+        XCTAssertTrue(meaning.isSelectable)
+        XCTAssertLessThan(meaning.convert(meaning.bounds, to: nil).maxY, editor.convert(editor.bounds, to: nil).minY)
+        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+        attachment.name = "Manual word lookup"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     func testLocalQueriesFilterEveryProviderWithoutReplacingPreferences() throws {

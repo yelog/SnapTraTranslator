@@ -129,19 +129,19 @@ struct OverlayView: View {
     }
 
     private var showsWordOverlayControls: Bool {
-        isParagraphWordPanel || !model.settings.continuousTranslation
+        isParagraphWordPanel || isInlineWord || !model.settings.continuousTranslation
             || model.isTapKeptOverlayPresented
     }
 
     private var useSelectableWordText: Bool {
         WordOverlayTextSelectionPolicy.usesSelectableText(
-            isWordOverlayMode: isWordOverlayMode,
+            isWordOverlayMode: displayedState.wordResult != nil,
             showsWordOverlayControls: showsWordOverlayControls
         )
     }
 
-    private var isWordOverlayMode: Bool {
-        !isParagraphOverlayMode
+    private var isInlineWord: Bool {
+        isParagraphOverlayMode && displayedState.wordResult != nil
     }
 
     private var isParagraphOverlayMode: Bool {
@@ -171,8 +171,7 @@ struct OverlayView: View {
     }
 
     private var wordTargetLanguage: String {
-        guard case .result(let content) = displayedState else { return model.settings.targetLanguage }
-        return content.targetLanguageIdentifier ?? model.settings.targetLanguage
+        displayedState.wordResult?.targetLanguageIdentifier ?? model.settings.targetLanguage
     }
 
     private var showsExtendedDictionaryDetails: Bool {
@@ -413,7 +412,7 @@ struct OverlayView: View {
         primaryTranslationSection(content: content)
         if showsWordOverlayControls {
             HStack(spacing: 10) {
-                if !isParagraphWordPanel {
+                if !isParagraphWordPanel && !isInlineWord {
                     Button {
                         model.showWordContext()
                     } label: {
@@ -628,11 +627,11 @@ struct OverlayView: View {
 
         return VStack(alignment: .leading, spacing: 0) {
             manualTextEntryTopBar(
-                message: hasOriginalText ? nil : content.entryReason.message,
+                message: hasOriginalText ? nil : content.entryReason?.message,
                 contextWord: content.contextWord
             )
 
-            ParagraphReadingViewport {
+            ParagraphReadingViewport(isEditing: true) {
                 if !hasOriginalText {
                     if content.entryReason == .permission {
                         Button(L("Check Screen Recording")) { model.permissions.requestAndOpenScreenRecording() }
@@ -648,6 +647,12 @@ struct OverlayView: View {
                     }
                 }
                 manualTextEntryBody(originalText: originalText, hasOriginalText: hasOriginalText)
+                if let word = content.manualWord {
+                    Divider()
+                        .padding(.horizontal, paragraphTextHorizontalPadding)
+                        .padding(.top, 12)
+                    resultView(content: word)
+                }
             }
         }
     }
@@ -739,7 +744,7 @@ struct OverlayView: View {
             textColor: .labelColor,
             placeholderColor: .placeholderTextColor,
             preferredLineHeight: paragraphBodyLineHeight,
-            minimumHeight: 58,
+            minimumHeight: isInlineWord ? 0 : 58,
             onTextChange: { newText in
                 if newText != text {
                     model.updateParagraphOriginalText(newText)
@@ -2069,25 +2074,27 @@ struct OverlayView: View {
 
             CopyButton(text: content.word, title: L("Copy Word"))
 
-            Button {
-                if isParagraphWordPanel {
-                    model.dismissParagraphWord()
-                } else {
-                    model.dismissOverlay()
+            if !isInlineWord {
+                Button {
+                    if isParagraphWordPanel {
+                        model.dismissParagraphWord()
+                    } else {
+                        model.dismissOverlay()
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                        .background(
+                            Circle()
+                                .fill(.secondary.opacity(0.1))
+                        )
                 }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
-                    .background(
-                        Circle()
-                            .fill(.secondary.opacity(0.1))
-                    )
+                .buttonStyle(.plain)
+                .help(L("Close"))
+                .accessibilityLabel(Text(L("Close")))
             }
-            .buttonStyle(.plain)
-            .help(L("Close"))
-            .accessibilityLabel(Text(L("Close")))
         }
     }
 
@@ -2199,7 +2206,7 @@ struct OverlayView: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: shouldHideReadyTranslation ? 8 : compactSectionMinHeight, alignment: .topLeading)
-        } else if isParagraphWordPanel, content.visibleDictionarySections.isEmpty,
+        } else if isParagraphWordPanel || isInlineWord, content.visibleDictionarySections.isEmpty,
                   case .failed(let message, _) = content.primaryTranslationState {
             paragraphErrorContent(message: L(message))
                 .padding(.horizontal, wordHeaderHorizontalPadding)
