@@ -24,15 +24,164 @@ final class SmokeTests: XCTestCase {
 final class SentenceTranslationServiceStreamingTests: XCTestCase {
     override func setUp() {
         super.setUp()
-        // Mocked local-model requests must never read a real Keychain entry.
-        LLMProviderCredentialStore.setTestAPIKeyOverride("", for: .ollama)
-        LLMProviderCredentialStore.setTestAPIKeyOverride("", for: .magpie)
+        // Mocked requests must never read a real Keychain entry.
+        for provider in SentenceTranslationSource.SourceType.llmProviderTypes {
+            LLMProviderCredentialStore.setTestAPIKeyOverride("", for: provider)
+        }
     }
 
     override func tearDown() {
         LLMProviderCredentialStore.clearTestAPIKeyOverrides()
         MockLLMURLProtocol.requestHandler = nil
         super.tearDown()
+    }
+
+    func testOpenAICompatibleCatalogsUseConfiguredRoutesAndCredentials() async throws {
+        let cases: [(LLMProviderConfiguration, String, String?)] = [
+            (.init(provider: .openAI, model: ""), "https://api.openai.com/v1/models", "Bearer test-openai"),
+            (.init(provider: .deepSeek), "https://api.deepseek.com/models", "Bearer test-deepseek"),
+            (.init(provider: .zhipu), "https://open.bigmodel.cn/api/paas/v4/models", "Bearer test-zhipu"),
+            (.init(provider: .zhipu, zhipuRegion: .international), "https://api.z.ai/api/paas/v4/models", "Bearer test-zhipu"),
+            (.init(provider: .ollama), "http://localhost:11434/v1/models", "Bearer ollama"),
+            (.init(provider: .omlx), "http://localhost:8000/v1/models", nil),
+            (
+                .init(provider: .openAI, baseURL: "https://proxy.example/llm/v1/chat/completions/"),
+                "https://proxy.example/llm/v1/models",
+                "Bearer test-openai"
+            ),
+        ]
+        let service = SentenceTranslationService(session: .mockLLM)
+        for (configuration, url, authorization) in cases {
+            let provider = configuration.provider
+            if provider.requiresAPIKey {
+                LLMProviderCredentialStore.setTestAPIKeyOverride("test-\(provider.rawValue)", for: provider)
+            }
+            MockLLMURLProtocol.requestHandler = { request in
+                XCTAssertEqual(request.httpMethod, "GET")
+                XCTAssertEqual(request.url?.absoluteString, url)
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), authorization)
+                return try request.mockResponse("""
+                {"data":[
+                    {"id":"custom/z"},{"id":" "},{"id":"custom/a","output_modalities":["text"]},
+                    {"id":"custom/z"},{"id":"audio","output_modalities":["audio"]}
+                ]}
+                """)
+            }
+            let ids = try await service.modelIDs(for: configuration)
+            XCTAssertEqual(ids, ["custom/z", "custom/a"], provider.displayName)
+        }
+    }
+
+    func testAnthropicCatalogFollowsLastIDAndDeduplicatesAcrossPages() async throws {
+        LLMProviderCredentialStore.setTestAPIKeyOverride("test-anthropic", for: .anthropic)
+        var cursors: [String?] = []
+        MockLLMURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(url.host, "api.anthropic.com")
+            XCTAssertEqual(url.path, "/v1/models")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "x-api-key"), "test-anthropic")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "anthropic-version"), "2023-06-01")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            cursors.append(query?.first { $0.name == "after_id" }?.value)
+            if cursors.count == 1 {
+                return try request.mockResponse(#"{"data":[{"id":"claude-a"}],"has_more":true,"last_id":"claude-a"}"#)
+            }
+            return try request.mockResponse(#"{"data":[{"id":"claude-a"},{"id":"claude-b"}],"has_more":false,"last_id":"claude-b"}"#)
+        }
+
+        let service = SentenceTranslationService(session: .mockLLM)
+        let ids = try await service.modelIDs(for: .init(provider: .anthropic))
+        XCTAssertEqual(cursors, [nil, "claude-a"])
+        XCTAssertEqual(ids, ["claude-a", "claude-b"])
+    }
+
+    func testGeminiCatalogFollowsPageTokenAndKeepsGenerativeModels() async throws {
+        LLMProviderCredentialStore.setTestAPIKeyOverride("test-gemini", for: .gemini)
+        var tokens: [String?] = []
+        MockLLMURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(url.host, "generativelanguage.googleapis.com")
+            XCTAssertEqual(url.path, "/v1beta/models")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "x-goog-api-key"), "test-gemini")
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            XCTAssertNil(query?.first { $0.name == "key" })
+            tokens.append(query?.first { $0.name == "pageToken" }?.value)
+            if tokens.count == 1 {
+                return try request.mockResponse("""
+                {"models":[
+                    {"name":"models/gemini-flash","supportedGenerationMethods":["countTokens","generateContent"]},
+                    {"name":"models/embedding","supportedGenerationMethods":["embedContent"]}
+                ],"nextPageToken":"opaque&token="}
+                """)
+            }
+            return try request.mockResponse(#"{"models":[{"name":"models/gemini-pro","supportedGenerationMethods":["generateContent"]}]}"#)
+        }
+
+        let service = SentenceTranslationService(session: .mockLLM)
+        let ids = try await service.modelIDs(for: .init(provider: .gemini))
+        XCTAssertEqual(tokens, [nil, "opaque&token="])
+        XCTAssertEqual(ids, ["gemini-flash", "gemini-pro"])
+    }
+
+    func testGeminiCatalogStopsOnRepeatedCursorAtCustomEndpoint() async throws {
+        LLMProviderCredentialStore.setTestAPIKeyOverride("test-gemini", for: .gemini)
+        var requests = 0
+        MockLLMURLProtocol.requestHandler = { request in
+            requests += 1
+            guard requests <= 2 else { throw MockLLMURLProtocol.Error.unexpectedURL }
+            XCTAssertEqual(request.url?.path, "/proxy/v1beta/models")
+            return try request.mockResponse(#"{"models":[],"nextPageToken":"repeated"}"#)
+        }
+
+        let service = SentenceTranslationService(session: .mockLLM)
+        do {
+            _ = try await service.modelIDs(for: .init(
+                provider: .gemini,
+                baseURL: "https://proxy.example/proxy/v1beta/models/old:streamGenerateContent"
+            ))
+            XCTFail("A repeated cursor must stop pagination")
+        } catch SentenceTranslationError.invalidResponse {
+            XCTAssertEqual(requests, 2)
+        }
+    }
+
+    func testCatalogRejectsUnexpectedProvidersAndInvalidEndpointsWithoutSendingKeys() async throws {
+        MockLLMURLProtocol.requestHandler = { _ in
+            XCTFail("Invalid endpoints must not receive a catalog request")
+            throw MockLLMURLProtocol.Error.unexpectedURL
+        }
+        let service = SentenceTranslationService(session: .mockLLM)
+        do {
+            _ = try await service.modelIDs(for: .init(provider: .google, baseURL: "https://proxy.example"))
+            XCTFail("Expected a non-LLM service to be rejected")
+        } catch SentenceTranslationError.invalidRequest {}
+        for url in ["", "file:///models", "https://user@proxy.example/v1", "https://proxy.example/v1?key=value"] {
+            do {
+                _ = try await service.modelIDs(for: .init(provider: .omlx, baseURL: url))
+                XCTFail("Expected invalid URL to be rejected")
+            } catch SentenceTranslationError.missingConfiguration(_, "Base URL") {}
+        }
+    }
+
+    func testCatalogRequiresCredentialsBeforeSendingRequests() async throws {
+        MockLLMURLProtocol.requestHandler = { _ in
+            XCTFail("A missing required API key must prevent model discovery")
+            throw MockLLMURLProtocol.Error.unexpectedURL
+        }
+        let service = SentenceTranslationService(session: .mockLLM)
+        for provider in SentenceTranslationSource.SourceType.llmProviderTypes where provider.requiresAPIKey {
+            do {
+                _ = try await service.modelIDs(for: .init(provider: provider))
+                XCTFail("Expected \(provider.displayName) to require an API key")
+            } catch SentenceTranslationError.missingConfiguration(let name, let field) {
+                XCTAssertEqual(name, provider.displayName)
+                XCTAssertEqual(field, "API Key")
+            }
+        }
     }
 
     func testMagpieListsUniqueChatModelsAndGroupsInGatewayOrder() async throws {
@@ -56,8 +205,7 @@ final class SentenceTranslationServiceStreamingTests: XCTestCase {
         }
 
         let service = SentenceTranslationService(session: .mockLLM)
-        let baseURL = SentenceTranslationSource.SourceType.magpie.defaultLLMBaseURL
-        let ids = try await service.magpieModelIDs(baseURL: baseURL)
+        let ids = try await service.modelIDs(for: .init(provider: .magpie))
 
         XCTAssertEqual(ids, ["provider/model", "group/fast", "alias"])
     }
@@ -71,7 +219,9 @@ final class SentenceTranslationServiceStreamingTests: XCTestCase {
             return try request.mockResponse(#"{"data":[]}"#)
         }
         let service = SentenceTranslationService(session: .mockLLM)
-        let ids = try await service.magpieModelIDs(baseURL: "https://gateway.example/team-models/chat/completions/")
+        let ids = try await service.modelIDs(
+            for: .init(provider: .magpie, baseURL: "https://gateway.example/team-models/chat/completions/")
+        )
         XCTAssertTrue(ids.isEmpty)
     }
 

@@ -1816,6 +1816,41 @@
         }
       }
     },
+    "Check the API key and model access permissions." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check the API key and model access permissions."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API キーとモデルへのアクセス権限を確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "API 키와 모델 접근 권한을 확인하세요."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请检查 API Key 和模型访问权限。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請檢查 API Key 和模型存取權限。"
+          }
+        }
+      }
+    },
     "China" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3200,6 +3235,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "無法載入模型。請確認 Magpie 已啟動，並檢查 Base URL 和閘道金鑰。"
+          }
+        }
+      }
+    },
+    "Couldn’t load models. Check the base URL and connection, or enter a model ID manually." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t load models. Check the base URL and connection, or enter a model ID manually."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "モデルを読み込めませんでした。ベース URL と接続を確認するか、モデル ID を手動で入力してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "모델을 불러올 수 없습니다. 기본 URL과 연결 상태를 확인하거나 모델 ID를 직접 입력하세요."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法加载模型。请检查 Base URL 和网络连接，或手动输入模型 ID。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法載入模型。請檢查 Base URL 和網路連線，或手動輸入模型 ID。"
           }
         }
       }
@@ -4882,6 +4952,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "英語定義和同義詞"
+          }
+        }
+      }
+    },
+    "Enter an API key to load models." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter an API key to load models."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "モデルを読み込むには API キーを入力してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "모델을 불러오려면 API 키를 입력하세요."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请输入 API Key 以加载模型列表。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請輸入 API Key 以載入模型列表。"
           }
         }
       }
@@ -8555,6 +8660,41 @@
         }
       }
     },
+    "No models available. You can enter a model ID manually." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No models available. You can enter a model ID manually."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "利用できるモデルがありません。モデル ID を手動で入力できます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사용할 수 있는 모델이 없습니다. 모델 ID를 직접 입력할 수 있습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂无可用模型。可以手动输入模型 ID。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目前沒有可用的模型。可以手動輸入模型 ID。"
+          }
+        }
+      }
+    },
     "No on-device translation service is enabled. Check System Translation in Settings > Service > Sentence." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -12087,6 +12227,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "螢幕錄製"
+          }
+        }
+      }
+    },
+    "Search models" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search models"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "モデルを検索"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "모델 검색"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索模型"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜尋模型"
           }
         }
       }

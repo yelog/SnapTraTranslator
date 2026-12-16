@@ -333,6 +333,25 @@ final class SettingsStoreMigrationTests: XCTestCase {
         XCTAssertEqual(migrated.first { $0.provider == .magpie }?.model, "")
     }
 
+    func testModelCanBeClearedAndReplacedManuallyForEveryProvider() {
+        let defaults = makeDefaults()
+        let settings = SettingsStore(defaults: defaults, loginItemStatus: false)
+        for provider in SentenceTranslationSource.SourceType.llmProviderTypes {
+            let baseURL = "https://proxy.example/\(provider.rawValue)/v1"
+            settings.updateLLMProviderConfiguration(for: provider, model: "picked", baseURL: baseURL)
+            settings.updateLLMProviderConfiguration(for: provider, model: "", baseURL: baseURL)
+            XCTAssertEqual(settings.llmProviderConfiguration(for: provider).model, "")
+            settings.updateLLMProviderConfiguration(for: provider, model: "custom/\(provider.rawValue)", baseURL: baseURL)
+        }
+
+        let restored = SettingsStore(defaults: defaults, loginItemStatus: false)
+        for provider in SentenceTranslationSource.SourceType.llmProviderTypes {
+            let configuration = restored.llmProviderConfiguration(for: provider)
+            XCTAssertEqual(configuration.model, "custom/\(provider.rawValue)")
+            XCTAssertEqual(configuration.baseURL, "https://proxy.example/\(provider.rawValue)/v1")
+        }
+    }
+
     func testMagpieDefaultsToDisabledWithAnOptionalAPIKeyAndNoPreselectedModel() throws {
         let settings = SettingsStore(defaults: makeDefaults(), loginItemStatus: false)
         let magpie = try XCTUnwrap(settings.sentenceTranslationSources.first { $0.type == .magpie })

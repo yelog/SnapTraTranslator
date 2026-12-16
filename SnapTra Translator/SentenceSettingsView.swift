@@ -152,7 +152,7 @@ struct SentenceServiceRow: View {
     var onConfigurationChange: () -> Void
     @StateObject private var localizationManager = LocalizationManager.shared
     @State private var apiKeyText = ""
-    @State private var showsMagpieModels = false
+    @State private var showsModelPicker = false
 
     private var isNativeUnavailable: Bool {
         if source.isNative {
@@ -419,6 +419,19 @@ struct SentenceServiceRow: View {
         )
     }
 
+    // Loading a stored credential into the field must never write it back to Keychain.
+    private var apiKeyBinding: Binding<String> {
+        Binding(
+            get: { apiKeyText },
+            set: { value in
+                apiKeyText = value
+                showsModelPicker = false
+                LLMProviderCredentialStore.setAPIKey(value, for: source.type)
+                onConfigurationChange()
+            }
+        )
+    }
+
     @ViewBuilder
     private var llmConfigurationView: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -436,19 +449,21 @@ struct SentenceServiceRow: View {
             llmFieldRow(title: L("Model")) {
                 TextField(source.type == .magpie ? "provider/model" : source.type.defaultLLMModel, text: modelBinding)
                     .accessibilityLabel(L("Model"))
-                if source.type == .magpie {
-                    Button(L("Choose Model…")) { showsMagpieModels = true }
-                        .controlSize(.small)
-                        .disabled(settings.localQueriesOnly)
-                        .popover(isPresented: $showsMagpieModels) {
-                            if !settings.localQueriesOnly {
-                                MagpieModelPicker(
-                                    baseURL: settings.llmProviderConfiguration(for: .magpie).baseURL,
-                                    selection: modelBinding
-                                )
-                            }
+                Button(L("Choose Model…")) { showsModelPicker = true }
+                    .controlSize(.small)
+                    .disabled(settings.localQueriesOnly)
+                    .popover(isPresented: $showsModelPicker) {
+                        if !settings.localQueriesOnly {
+                            LLMModelPicker(
+                                configuration: settings.llmProviderConfiguration(for: source.type),
+                                selection: modelBinding
+                            )
                         }
-                }
+                    }
+                    .onChange(of: settings.localQueriesOnly) { _, _ in showsModelPicker = false }
+                    .onChange(of: settings.llmProviderConfiguration(for: source.type).baseURL) { _, _ in
+                        showsModelPicker = false
+                    }
             }
 
             if source.type == .zhipu {
@@ -504,12 +519,8 @@ struct SentenceServiceRow: View {
                 llmFieldRow(title: credentialLabel) {
                     SecureField(
                         source.type.requiresAPIKey ? L("Required") : L("Optional"),
-                        text: $apiKeyText
+                        text: apiKeyBinding
                     )
-                    .onChange(of: apiKeyText) { _, newValue in
-                        LLMProviderCredentialStore.setAPIKey(newValue, for: source.type)
-                        onConfigurationChange()
-                    }
                 }
             }
 
@@ -574,18 +585,19 @@ struct SentenceServiceRow: View {
     }
 }
 
-private struct MagpieModelPicker: View {
-    let baseURL: String
+private struct LLMModelPicker: View {
+    let configuration: LLMProviderConfiguration
     @Binding var selection: String
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
     @State private var models: Result<[String], Error>?
     @State private var refreshID = 0
+    private var isMagpie: Bool { configuration.provider == .magpie }
 
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                TextField(L("Search models and groups"), text: $search)
+                TextField(isMagpie ? L("Search models and groups") : L("Search models"), text: $search)
                     .textFieldStyle(.roundedBorder)
                 Button(L("Refresh"), systemImage: "arrow.clockwise") {
                     refreshID += 1
@@ -597,8 +609,9 @@ private struct MagpieModelPicker: View {
                 switch models {
                 case nil:
                     ProgressView().controlSize(.small)
-                case .failure:
-                    Text(L("Couldn’t load models. Check that Magpie is running and verify the base URL and gateway key."))
+                case .failure(let error):
+                    Text(loadErrorMessage(error))
+                        .foregroundStyle(.secondary)
                 case .success(let ids):
                     modelList(ids)
                 }
@@ -610,7 +623,7 @@ private struct MagpieModelPicker: View {
         .task(id: refreshID) {
             models = nil
             do {
-                let ids = try await SentenceTranslationService().magpieModelIDs(baseURL: baseURL)
+                let ids = try await SentenceTranslationService().modelIDs(for: configuration)
                 guard !Task.isCancelled else { return }
                 models = .success(ids)
             } catch {
@@ -620,11 +633,29 @@ private struct MagpieModelPicker: View {
         }
     }
 
+    private func loadErrorMessage(_ error: Error) -> String {
+        switch error {
+        case SentenceTranslationError.missingConfiguration(_, "API Key"):
+            return L("Enter an API key to load models.")
+        case SentenceTranslationError.providerRejected(_, 401, _),
+             SentenceTranslationError.providerRejected(_, 403, _):
+            return L("Check the API key and model access permissions.")
+        default:
+            return isMagpie
+                ? L("Couldn’t load models. Check that Magpie is running and verify the base URL and gateway key.")
+                : L("Couldn’t load models. Check the base URL and connection, or enter a model ID manually.")
+        }
+    }
+
     @ViewBuilder
     private func modelList(_ ids: [String]) -> some View {
-        let matches = search.isEmpty ? ids : ids.filter { $0.localizedCaseInsensitiveContains(search) }
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = query.isEmpty ? ids : ids.filter { $0.localizedCaseInsensitiveContains(query) }
         if matches.isEmpty {
-            Text(ids.isEmpty ? L("Enable a chat model in Magpie first.") : L("No matching models"))
+            let emptyMessage = isMagpie
+                ? L("Enable a chat model in Magpie first.")
+                : L("No models available. You can enter a model ID manually.")
+            Text(ids.isEmpty ? emptyMessage : L("No matching models"))
                 .foregroundStyle(.secondary)
         } else {
             List(matches, id: \.self) { id in

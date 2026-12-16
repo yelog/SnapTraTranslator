@@ -381,29 +381,32 @@ final class SentenceTranslationService {
     // MARK: - LLM Providers
 
     /// Only requested by the model picker. A translation never needs a catalog round trip.
-    func magpieModelIDs(baseURL: String) async throws -> [String] {
-        struct Catalog: Decodable {
-            struct Model: Decodable {
-                let id: String
-                let kind: String?
+    func modelIDs(for configuration: LLMProviderConfiguration) async throws -> [String] {
+        let provider = configuration.provider
+        guard provider.isLLMProvider else { throw SentenceTranslationError.invalidRequest }
+
+        var request: URLRequest
+        switch provider {
+        case .anthropic, .gemini:
+            let url = try llmEndpointURL(provider: provider, configuration: configuration, endpointPath: "models")
+            request = URLRequest(url: url)
+            if provider == .anthropic {
+                try authorizeAnthropicRequest(&request)
+            } else {
+                request.setValue(try resolvedAPIKey(for: provider), forHTTPHeaderField: "x-goog-api-key")
             }
-
-            let data: [Model]
+        default:
+            request = try openAIRequest(configuration: configuration, endpointPath: "models")
         }
-
-        let configuration = LLMProviderConfiguration(provider: .magpie, baseURL: baseURL)
-        var request = try openAIRequest(configuration: configuration, endpointPath: "models")
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 10
-        let data = try await performProviderRequest(request, provider: configuration.provider.displayName)
-        let catalog = try JSONDecoder().decode(Catalog.self, from: data)
-        var seen = Set<String>()
-        return catalog.data.compactMap { model in
-            // A gateway key can expose media models in addition to the default chat catalog.
-            guard model.kind == nil || model.kind == "chat",
-                  !model.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  seen.insert(model.id).inserted else { return nil }
-            return model.id
-        }
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        return try await LLMModelCatalog.fetch(request, provider: provider, session: session)
+    }
+
+    private func authorizeAnthropicRequest(_ request: inout URLRequest) throws {
+        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        request.setValue(try resolvedAPIKey(for: .anthropic), forHTTPHeaderField: "x-api-key")
     }
 
     private func openAIRequest(
@@ -561,7 +564,6 @@ final class SentenceTranslationService {
             configuration: configuration,
             endpointPath: "messages"
         )
-        let apiKey = try resolvedAPIKey(for: provider)
         let requestBody = AnthropicMessagesRequest(
             model: configuration.model,
             maxTokens: estimatedMaxOutputTokens(for: text),
@@ -578,10 +580,7 @@ final class SentenceTranslationService {
         request.httpBody = try JSONEncoder().encode(requestBody)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        if let apiKey {
-            request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        }
+        try authorizeAnthropicRequest(&request)
 
         let data = try await performProviderRequest(request, provider: provider.displayName)
         let response = try JSONDecoder().decode(AnthropicMessagesResponse.self, from: data)
@@ -619,7 +618,6 @@ final class SentenceTranslationService {
             configuration: configuration,
             endpointPath: "messages"
         )
-        let apiKey = try resolvedAPIKey(for: provider)
         let requestBody = AnthropicMessagesRequest(
             model: configuration.model,
             maxTokens: estimatedMaxOutputTokens(for: text),
@@ -636,10 +634,7 @@ final class SentenceTranslationService {
         request.httpBody = try JSONEncoder().encode(requestBody)
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        if let apiKey {
-            request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        }
+        try authorizeAnthropicRequest(&request)
 
         var accumulatedText = ""
         var responseFilter = LLMTranslationResponseFilter(
@@ -1072,34 +1067,30 @@ final class SentenceTranslationService {
         configuration: LLMProviderConfiguration,
         endpointPath: String
     ) throws -> URL {
-        var baseURL = configuration.baseURL
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if provider == .magpie {
-            // Also accept a pasted chat endpoint when requesting its sibling model catalog.
-            let chatPath = "/chat/completions"
-            if baseURL.hasSuffix(chatPath) {
-                baseURL.removeLast(chatPath.count)
-            }
-            guard let url = URL(string: baseURL),
-                  let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-                  url.host?.isEmpty == false, url.user == nil, url.password == nil,
-                  url.query == nil, url.fragment == nil else {
-                throw SentenceTranslationError.missingConfiguration(provider: provider.displayName, field: "Base URL")
-            }
-            return url.appending(path: endpointPath)
-        }
-        let path = endpointPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let urlString = baseURL.hasSuffix(path) ? baseURL : "\(baseURL)/\(path)"
-
-        guard let url = URL(string: urlString) else {
-            throw SentenceTranslationError.missingConfiguration(
-                provider: provider.displayName,
-                field: "Base URL"
-            )
+        let address = configuration.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var base = URL(string: address),
+              let scheme = base.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              base.host?.isEmpty == false, base.user == nil, base.password == nil,
+              base.query == nil, base.fragment == nil else {
+            throw SentenceTranslationError.missingConfiguration(provider: provider.displayName, field: "Base URL")
         }
 
-        return url
+        // Accept a complete inference endpoint as well as a base URL. Keep any proxy prefix.
+        switch provider {
+        case .anthropic:
+            if base.lastPathComponent == "messages" { base.deleteLastPathComponent() }
+        case .gemini:
+            let action = base.lastPathComponent
+            if (action.hasSuffix(":generateContent") || action.hasSuffix(":streamGenerateContent")),
+               base.deletingLastPathComponent().lastPathComponent == "models" {
+                base = base.deletingLastPathComponent().deletingLastPathComponent()
+            }
+        default:
+            if base.path.hasSuffix("/chat/completions") {
+                base = base.deletingLastPathComponent().deletingLastPathComponent()
+            }
+        }
+        return base.appending(path: endpointPath)
     }
 
     private func geminiModelName(_ model: String) -> String {
@@ -1877,6 +1868,12 @@ enum LLMProviderCredentialStore {
         guard provider.isLLMProvider else { return false }
 
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+#if DEBUG
+        if testAPIKeyOverrides[provider] != nil {
+            testAPIKeyOverrides[provider] = trimmedKey
+            return true
+        }
+#endif
         guard !trimmedKey.isEmpty else {
             return deleteAPIKey(for: provider)
         }
@@ -1899,6 +1896,12 @@ enum LLMProviderCredentialStore {
     static func deleteAPIKey(for provider: SentenceTranslationSource.SourceType) -> Bool {
         guard provider.isLLMProvider else { return false }
 
+#if DEBUG
+        if testAPIKeyOverrides[provider] != nil {
+            testAPIKeyOverrides[provider] = ""
+            return true
+        }
+#endif
         let status = SecItemDelete(baseQuery(for: provider) as CFDictionary)
         return status == errSecSuccess || status == errSecItemNotFound
     }

@@ -1068,7 +1068,8 @@ final class SettingsStore: ObservableObject {
             configurations.append(configuration)
         }
 
-        llmProviderConfigurations = Self.migrateLLMProviderConfigurations(configurations)
+        // Migration fills empty fields on load. During editing, let the user clear and retype them.
+        llmProviderConfigurations = configurations
     }
 
     func resetLLMProviderConfiguration(for provider: SentenceTranslationSource.SourceType) {
