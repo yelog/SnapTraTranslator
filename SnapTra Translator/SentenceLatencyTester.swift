@@ -32,15 +32,13 @@ final class SentenceLatencyTester: ObservableObject {
     }
 
     /// Test enabled sentence translation sources.
-    func testAll(
-        sources: [SentenceTranslationSource] = [],
-        configurations: [LLMProviderConfiguration] = []
-    ) async {
-        guard !isTesting else { return }
+    func testAll(settings: SettingsStore) async {
+        guard !isTesting, !settings.localQueriesOnly else { return }
         isTesting = true
         defer { isTesting = false }
 
-        let testTypes = resolvedTestTypes(from: sources)
+        let testTypes = resolvedTestTypes(from: settings.availableSentenceSources)
+        let configurations = settings.llmProviderConfigurations
         guard !testTypes.isEmpty else { return }
 
         // Reset to testing state
@@ -51,25 +49,22 @@ final class SentenceLatencyTester: ObservableObject {
         // Test sequentially to avoid rate limiting
         for type in testTypes {
             let configuration = configurations.first { $0.provider == type }
-            let result = await testLatency(for: type, configuration: configuration)
-            self.latencies[type] = result
+            // A queued probe must not use a new gateway key with an old endpoint.
+            func isCurrent() -> Bool {
+                !Task.isCancelled && !settings.localQueriesOnly
+                    && resolvedTestTypes(from: settings.availableSentenceSources).contains(type)
+                    && settings.llmProviderConfigurations.first { $0.provider == type } == configuration
+            }
+            guard isCurrent() else {
+                latencies[type] = .pending
+                continue
+            }
+            let result = await testThirdPartyService(type: type, configuration: configuration)
+            latencies[type] = isCurrent() ? result : .pending
             // Small delay between tests to avoid rate limiting
             if type != testTypes.last {
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
-        }
-    }
-
-    /// Test latency for a specific sentence translation source.
-    private func testLatency(
-        for type: SentenceTranslationSource.SourceType,
-        configuration: LLMProviderConfiguration?
-    ) async -> LatencyResult {
-        switch type {
-        case .native:
-            return .local
-        case .google, .bing, .youdao, .openAI, .anthropic, .gemini, .deepSeek, .zhipu, .ollama, .omlx:
-            return await testThirdPartyService(type: type, configuration: configuration)
         }
     }
 
@@ -114,10 +109,6 @@ final class SentenceLatencyTester: ObservableObject {
     private func resolvedTestTypes(
         from sources: [SentenceTranslationSource]
     ) -> [SentenceTranslationSource.SourceType] {
-        guard !sources.isEmpty else {
-            return [.google, .bing, .youdao]
-        }
-
         let regularTypes = sources
             .filter { !$0.isNative && !$0.type.isLLMProvider }
             .map(\.type)

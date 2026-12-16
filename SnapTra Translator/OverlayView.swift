@@ -1041,20 +1041,10 @@ struct OverlayView: View {
             return "Bing"
         case .youdao:
             return "Youdao"
-        case .openAI:
-            return "OpenAI"
         case .anthropic:
             return "Claude"
-        case .gemini:
-            return "Gemini"
-        case .deepSeek:
-            return "DeepSeek"
-        case .zhipu:
-            return L("Zhipu")
-        case .ollama:
-            return "Ollama"
-        case .omlx:
-            return "oMLX"
+        default:
+            return sourceType.displayName
         }
     }
 

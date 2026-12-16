@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import XCTest
 @testable import SnapTra_Translator
@@ -19,17 +20,172 @@ final class SmokeTests: XCTestCase {
     }
 }
 
+@MainActor
 final class SentenceTranslationServiceStreamingTests: XCTestCase {
     override func setUp() {
         super.setUp()
         // Mocked local-model requests must never read a real Keychain entry.
         LLMProviderCredentialStore.setTestAPIKeyOverride("", for: .ollama)
+        LLMProviderCredentialStore.setTestAPIKeyOverride("", for: .magpie)
     }
 
     override func tearDown() {
         LLMProviderCredentialStore.clearTestAPIKeyOverrides()
         MockLLMURLProtocol.requestHandler = nil
         super.tearDown()
+    }
+
+    func testMagpieListsUniqueChatModelsAndGroupsInGatewayOrder() async throws {
+        MockLLMURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(url.host, "127.0.0.1")
+            XCTAssertEqual(url.port, 3425)
+            XCTAssertEqual(url.path, "/v1/models")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer magpie-snaptra")
+            return try request.mockResponse("""
+            {"data":[
+                {"id":"provider/model","display_name":"My model"},
+                {"id":"provider/image","kind":"image"},
+                {"id":"group/fast","kind":"chat"},
+                {"id":"  "},
+                {"id":"provider/model"},
+                {"id":"alias"}
+            ]}
+            """)
+        }
+
+        let service = SentenceTranslationService(session: .mockLLM)
+        let baseURL = SentenceTranslationSource.SourceType.magpie.defaultLLMBaseURL
+        let ids = try await service.magpieModelIDs(baseURL: baseURL)
+
+        XCTAssertEqual(ids, ["provider/model", "group/fast", "alias"])
+    }
+
+    func testMagpieCatalogUsesTheSameGatewayAndKeyAsAPastedChatEndpoint() async throws {
+        LLMProviderCredentialStore.setTestAPIKeyOverride("test-gateway-key", for: .magpie)
+        MockLLMURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.url?.absoluteString, "https://gateway.example/team-models/models")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-gateway-key")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "User-Agent"), "SnapTra")
+            return try request.mockResponse(#"{"data":[]}"#)
+        }
+        let service = SentenceTranslationService(session: .mockLLM)
+        let ids = try await service.magpieModelIDs(baseURL: "https://gateway.example/team-models/chat/completions/")
+        XCTAssertTrue(ids.isEmpty)
+    }
+
+    func testMagpieStreamsRoutingGroupUsingLocalAppIdentity() async throws {
+        MockLLMURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.absoluteString, "http://127.0.0.1:3425/v1/chat/completions")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer magpie-snaptra")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "text/event-stream")
+            let body = try request.jsonBody()
+            XCTAssertEqual(body["model"] as? String, "group/fast")
+            XCTAssertEqual(body["stream"] as? Bool, true)
+            XCTAssertNil(body["think"])
+            return try request.mockResponse("""
+            data: {"choices":[{"delta":{"reasoning_content":"internal"}}]}
+
+            data: {"choices":[{"delta":{"content":"你"}}]}
+
+            data: {"choices":[{"delta":{"content":"好"}}]}
+
+            data: [DONE]
+
+            """, contentType: "text/event-stream")
+        }
+
+        let service = SentenceTranslationService(session: .mockLLM)
+        var partials: [String] = []
+        let result = try await service.translateStreaming(
+            text: "Hello",
+            provider: .magpie,
+            sourceLanguage: "en",
+            targetLanguage: "zh-Hans",
+            llmConfiguration: .init(provider: .magpie, model: "group/fast"),
+            onPartialResult: { partials.append($0) }
+        )
+
+        XCTAssertEqual(partials, ["你", "你好"])
+        XCTAssertEqual(result, "你好")
+    }
+
+    func testMagpieNonStreamingTranslationUsesCustomGatewayAndKey() async throws {
+        LLMProviderCredentialStore.setTestAPIKeyOverride("test-gateway-key", for: .magpie)
+        MockLLMURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.absoluteString, "https://gateway.example/custom/v1/chat/completions")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-gateway-key")
+            let body = try request.jsonBody()
+            XCTAssertEqual(body["model"] as? String, "provider/model")
+            XCTAssertEqual(body["stream"] as? Bool, false)
+            XCTAssertNil(body["think"])
+            return try request.mockResponse(#"{"choices":[{"message":{"content":"你好"}}]}"#)
+        }
+
+        let service = SentenceTranslationService(session: .mockLLM)
+        let result = try await service.translate(
+            text: "Hello",
+            provider: .magpie,
+            sourceLanguage: "en",
+            targetLanguage: "zh-Hans",
+            llmConfiguration: .init(
+                provider: .magpie,
+                model: "provider/model",
+                baseURL: "https://gateway.example/custom/v1/"
+            )
+        )
+
+        XCTAssertEqual(result, "你好")
+    }
+
+    func testMagpieRequiresExplicitModelBeforeSendingText() async throws {
+        MockLLMURLProtocol.requestHandler = { _ in
+            XCTFail("An unconfigured model must not trigger a request")
+            throw MockLLMURLProtocol.Error.unexpectedURL
+        }
+
+        let service = SentenceTranslationService(session: .mockLLM)
+        do {
+            _ = try await service.translate(
+                text: "Hello",
+                provider: .magpie,
+                sourceLanguage: "en",
+                targetLanguage: "zh-Hans"
+            )
+            XCTFail("Expected Magpie to require a model")
+        } catch SentenceTranslationError.missingConfiguration(let provider, let field) {
+            XCTAssertEqual(provider, "Magpie")
+            XCTAssertEqual(field, "Model")
+        }
+    }
+
+    func testLatencySkipsQueuedMagpieRequestAfterGatewayChanges() async throws {
+        let suiteName = "MagpieLatency.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = SettingsStore(defaults: defaults, loginItemStatus: false)
+        settings.sentenceTranslationSources = [
+            .init(id: UUID(), type: .ollama, isEnabled: true),
+            .init(id: UUID(), type: .magpie, isEnabled: true),
+        ]
+        settings.updateLLMProviderConfiguration(for: .magpie, model: "group/fast", baseURL: "https://old.example/v1")
+        MockLLMURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.url?.host, "localhost")
+            return try request.mockResponse(#"{"choices":[{"message":{"content":"你好"}}]}"#)
+        }
+        let tester = SentenceLatencyTester(service: SentenceTranslationService(session: .mockLLM))
+        let observation = tester.$latencies.sink { results in
+            if case .success = results[.ollama], results[.magpie] == .testing {
+                settings.updateLLMProviderConfiguration(for: .magpie, model: "group/fast", baseURL: "https://new.example/v1")
+            }
+        }
+        defer { observation.cancel() }
+        await tester.testAll(settings: settings)
+        XCTAssertEqual(tester.latencies[.magpie], .pending)
+        XCTAssertEqual(settings.llmProviderConfiguration(for: .magpie).baseURL, "https://new.example/v1")
     }
 
     func testOpenAICompatibleStreamingDisablesThinkingAndIgnoresMetadataChunks() async throws {
@@ -845,6 +1001,19 @@ extension URLSession {
 }
 
 extension URLRequest {
+    fileprivate func mockResponse(
+        _ body: String,
+        contentType: String = "application/json"
+    ) throws -> (HTTPURLResponse, Data) {
+        let response = HTTPURLResponse(
+            url: try XCTUnwrap(url),
+            statusCode: 200,
+            httpVersion: nil,
+            headerFields: ["Content-Type": contentType]
+        )
+        return (try XCTUnwrap(response), Data(body.utf8))
+    }
+
     func jsonBody() throws -> [String: Any] {
         let data: Data
         if let httpBody {

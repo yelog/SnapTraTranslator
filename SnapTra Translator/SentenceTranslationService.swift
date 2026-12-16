@@ -46,7 +46,7 @@ final class SentenceTranslationService {
                 return try await translateYoudao(trimmedText, sourceLanguage: sourceLanguage, targetLanguage: targetLanguage)
             case .native:
                 return nil
-            case .openAI, .deepSeek, .zhipu, .ollama, .omlx:
+            case .openAI, .deepSeek, .zhipu, .ollama, .omlx, .magpie:
                 return try await translateOpenAICompatible(
                     trimmedText,
                     provider: provider,
@@ -70,7 +70,7 @@ final class SentenceTranslationService {
                 )
             }
         } catch {
-            logger.error("Sentence translation failed for \(provider.rawValue, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            logger.error("Sentence translation failed for \(provider.rawValue, privacy: .public): \(error.localizedDescription, privacy: .private)")
             throw error
         }
     }
@@ -101,8 +101,8 @@ final class SentenceTranslationService {
 
         do {
             switch provider {
-            case .openAI, .deepSeek, .zhipu, .ollama, .omlx:
-                return try await streamOpenAICompatible(
+            case .openAI, .deepSeek, .zhipu, .ollama, .omlx, .magpie:
+                return try await translateOpenAICompatible(
                     trimmedText,
                     provider: provider,
                     configuration: llmConfiguration,
@@ -136,7 +136,7 @@ final class SentenceTranslationService {
                 )
             }
         } catch {
-            logger.error("Streaming sentence translation failed for \(provider.rawValue, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            logger.error("Streaming sentence translation failed for \(provider.rawValue, privacy: .public): \(error.localizedDescription, privacy: .private)")
             throw error
         }
     }
@@ -380,12 +380,62 @@ final class SentenceTranslationService {
 
     // MARK: - LLM Providers
 
+    /// Only requested by the model picker. A translation never needs a catalog round trip.
+    func magpieModelIDs(baseURL: String) async throws -> [String] {
+        struct Catalog: Decodable {
+            struct Model: Decodable {
+                let id: String
+                let kind: String?
+            }
+
+            let data: [Model]
+        }
+
+        let configuration = LLMProviderConfiguration(provider: .magpie, baseURL: baseURL)
+        var request = try openAIRequest(configuration: configuration, endpointPath: "models")
+        request.timeoutInterval = 10
+        let data = try await performProviderRequest(request, provider: configuration.provider.displayName)
+        let catalog = try JSONDecoder().decode(Catalog.self, from: data)
+        var seen = Set<String>()
+        return catalog.data.compactMap { model in
+            // A gateway key can expose media models in addition to the default chat catalog.
+            guard model.kind == nil || model.kind == "chat",
+                  !model.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  seen.insert(model.id).inserted else { return nil }
+            return model.id
+        }
+    }
+
+    private func openAIRequest(
+        configuration: LLMProviderConfiguration,
+        endpointPath: String
+    ) throws -> URLRequest {
+        let provider = configuration.provider
+        let url = try llmEndpointURL(provider: provider, configuration: configuration, endpointPath: endpointPath)
+        var request = URLRequest(url: url)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if provider == .magpie {
+            // A user-supplied gateway key leaves attribution to the User-Agent.
+            request.setValue("SnapTra", forHTTPHeaderField: "User-Agent")
+        }
+        if let apiKey = try resolvedAPIKey(for: provider) {
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        } else if provider == .ollama {
+            request.setValue("Bearer ollama", forHTTPHeaderField: "Authorization")
+        } else if provider == .magpie {
+            // Magpie attributes local requests to the app named by this public identifier.
+            request.setValue("Bearer magpie-snaptra", forHTTPHeaderField: "Authorization")
+        }
+        return request
+    }
+
     private func translateOpenAICompatible(
         _ text: String,
         provider: SentenceTranslationSource.SourceType,
         configuration: LLMProviderConfiguration?,
         sourceLanguage: String,
-        targetLanguage: String
+        targetLanguage: String,
+        onPartialResult: ((String) async -> Void)? = nil
     ) async throws -> String? {
         let configuration = try normalizedLLMConfiguration(for: provider, override: configuration)
         let prompt = makeLLMTranslationPrompt(
@@ -393,193 +443,99 @@ final class SentenceTranslationService {
             sourceLanguage: sourceLanguage,
             targetLanguage: targetLanguage
         )
-        let url = try llmEndpointURL(
-            provider: provider,
-            configuration: configuration,
-            endpointPath: "chat/completions"
-        )
-        let apiKey = try resolvedAPIKey(for: provider)
-        let thinkingOptions = lowLatencyOpenAICompatibleThinkingOptions(
-            for: provider,
-            model: configuration.model
-        )
-        let requestBody = OpenAIChatCompletionRequest(
-            model: configuration.model,
-            messages: [
-                .init(role: "system", content: prompt.system),
-                .init(role: "user", content: prompt.user),
-            ],
-            temperature: 0,
-            maxTokens: estimatedMaxOutputTokens(for: text),
-            stream: false,
-            thinkingOptions: thinkingOptions,
-            stop: Self.stopSequences(for: provider, model: configuration.model)
-        )
-
-        var request = URLRequest(url: url)
+        var request = try openAIRequest(configuration: configuration, endpointPath: "chat/completions")
         request.httpMethod = "POST"
-        request.httpBody = try JSONEncoder().encode(requestBody)
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let apiKey {
-            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        } else if provider == .ollama {
-            request.setValue("Bearer ollama", forHTTPHeaderField: "Authorization")
+        if onPartialResult != nil {
+            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         }
 
-        let data: Data
-        do {
-            data = try await performProviderRequest(request, provider: provider.displayName)
-        } catch {
-            guard requestBody.usesLowLatencyThinking,
-                  shouldRetryWithoutLowLatencyThinking(after: error) else {
-                throw error
+        func send(thinkingOptions: OpenAIChatCompletionRequest.ThinkingOptions?) async throws -> String? {
+            let body = OpenAIChatCompletionRequest(
+                model: configuration.model,
+                messages: [
+                    .init(role: "system", content: prompt.system),
+                    .init(role: "user", content: prompt.user),
+                ],
+                temperature: 0,
+                maxTokens: estimatedMaxOutputTokens(for: text),
+                stream: onPartialResult != nil,
+                thinkingOptions: thinkingOptions,
+                stop: Self.stopSequences(for: provider, model: configuration.model)
+            )
+            request.httpBody = try JSONEncoder().encode(body)
+            if let onPartialResult {
+                return try await streamOpenAICompatible(
+                    request,
+                    provider: provider,
+                    prompt: prompt,
+                    onPartialResult: onPartialResult
+                )
             }
 
-            var retryRequest = request
-            retryRequest.httpBody = try JSONEncoder().encode(
-                OpenAIChatCompletionRequest(
-                    model: configuration.model,
-                    messages: requestBody.messages,
-                    temperature: requestBody.temperature,
-                    maxTokens: requestBody.maxTokens,
-                    stream: requestBody.stream,
-                    stop: requestBody.stop
-                )
-            )
-            data = try await performProviderRequest(retryRequest, provider: provider.displayName)
-        }
-        let response = try JSONDecoder().decode(OpenAIChatCompletionResponse.self, from: data)
-        let translation = response.choices.first?.message.content.text.map { raw in
+            let data = try await performProviderRequest(request, provider: provider.displayName)
+            let response = try JSONDecoder().decode(OpenAIChatCompletionResponse.self, from: data)
+            guard let raw = response.choices.first?.message.content.text else { return nil }
             var filter = LLMTranslationResponseFilter(
                 beginDelimiter: prompt.beginDelimiter,
                 endDelimiter: prompt.endDelimiter
             )
-            return filter.finalized(from: raw)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let translation = filter.finalized(from: raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            return translation.isEmpty ? nil : translation
         }
 
-        guard let translation, !translation.isEmpty else { return nil }
-        return translation
+        let options = lowLatencyOpenAICompatibleThinkingOptions(for: provider, model: configuration.model)
+        do {
+            return try await send(thinkingOptions: options)
+        } catch {
+            guard options != nil, shouldRetryWithoutLowLatencyThinking(after: error) else { throw error }
+            return try await send(thinkingOptions: nil)
+        }
     }
 
     private func streamOpenAICompatible(
-        _ text: String,
+        _ request: URLRequest,
         provider: SentenceTranslationSource.SourceType,
-        configuration: LLMProviderConfiguration?,
-        sourceLanguage: String,
-        targetLanguage: String,
-        onPartialResult: @escaping (String) async -> Void
+        prompt: LLMTranslationPrompt,
+        onPartialResult: (String) async -> Void
     ) async throws -> String? {
-        let configuration = try normalizedLLMConfiguration(for: provider, override: configuration)
-        let prompt = makeLLMTranslationPrompt(
-            text: text,
-            sourceLanguage: sourceLanguage,
-            targetLanguage: targetLanguage
-        )
-        let url = try llmEndpointURL(
-            provider: provider,
-            configuration: configuration,
-            endpointPath: "chat/completions"
-        )
-        let apiKey = try resolvedAPIKey(for: provider)
-        let thinkingOptions = lowLatencyOpenAICompatibleThinkingOptions(
-            for: provider,
-            model: configuration.model
-        )
-        let requestBody = OpenAIChatCompletionRequest(
-            model: configuration.model,
-            messages: [
-                .init(role: "system", content: prompt.system),
-                .init(role: "user", content: prompt.user),
-            ],
-            temperature: 0,
-            maxTokens: estimatedMaxOutputTokens(for: text),
-            stream: true,
-            thinkingOptions: thinkingOptions,
-            stop: Self.stopSequences(for: provider, model: configuration.model)
-        )
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.httpBody = try JSONEncoder().encode(requestBody)
-        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let apiKey {
-            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        } else if provider == .ollama {
-            request.setValue("Bearer ollama", forHTTPHeaderField: "Authorization")
-        }
-
-        var accumulatedText = ""
         var responseFilter = LLMTranslationResponseFilter(
             beginDelimiter: prompt.beginDelimiter,
             endDelimiter: prompt.endDelimiter
         )
-        func streamResponse(from request: URLRequest) async throws {
-            accumulatedText = ""
-            responseFilter = LLMTranslationResponseFilter(
-                beginDelimiter: prompt.beginDelimiter,
-                endDelimiter: prompt.endDelimiter
-            )
+        try await streamSSEData(from: request, provider: provider.displayName) { eventData in
+            guard eventData != "[DONE]" else { return }
 
-            try await streamSSEData(from: request, provider: provider.displayName) { eventData in
-                guard eventData != "[DONE]" else { return }
-
-                let data = Data(eventData.utf8)
-                let response = try JSONDecoder().decode(OpenAIChatCompletionStreamResponse.self, from: data)
-                if let error = response.error {
-                    throw SentenceTranslationError.providerRejected(
-                        provider: provider.displayName,
-                        code: -1,
-                        message: error.message ?? error.type ?? error.code
-                    )
-                }
-
-                let hasFinishReason = response.choices?.contains { $0.finishReason != nil } == true
-                let deltaText = response.choices
-                    .map { choices in
-                        choices.compactMap { choice in
-                            choice.delta?.content?.text
-                                ?? choice.message?.content?.text
-                                ?? choice.text?.text
-                        }
-                        .joined()
-                    } ?? ""
-
-                guard !deltaText.isEmpty else {
-                    if hasFinishReason {
-                        responseFilter.markFinished()
-                    }
-                    return
-                }
-                guard !responseFilter.isFinished else { return }
-                accumulatedText += deltaText
-                responseFilter.append(deltaText)
-                await onPartialResult(responseFilter.displayableText)
-            }
-        }
-
-        do {
-            try await streamResponse(from: request)
-        } catch {
-            guard requestBody.usesLowLatencyThinking,
-                  shouldRetryWithoutLowLatencyThinking(after: error) else {
-                throw error
-            }
-
-            var retryRequest = request
-            retryRequest.httpBody = try JSONEncoder().encode(
-                OpenAIChatCompletionRequest(
-                    model: configuration.model,
-                    messages: requestBody.messages,
-                    temperature: requestBody.temperature,
-                    maxTokens: requestBody.maxTokens,
-                    stream: requestBody.stream,
-                    stop: requestBody.stop
+            let data = Data(eventData.utf8)
+            let response = try JSONDecoder().decode(OpenAIChatCompletionStreamResponse.self, from: data)
+            if let error = response.error {
+                throw SentenceTranslationError.providerRejected(
+                    provider: provider.displayName,
+                    code: -1,
+                    message: error.message ?? error.type ?? error.code
                 )
-            )
-            try await streamResponse(from: retryRequest)
+            }
+
+            let hasFinishReason = response.choices?.contains { $0.finishReason != nil } == true
+            let deltaText = response.choices
+                .map { choices in
+                    choices.compactMap { choice in
+                        choice.delta?.content?.text
+                            ?? choice.message?.content?.text
+                            ?? choice.text?.text
+                    }
+                    .joined()
+                } ?? ""
+
+            guard !deltaText.isEmpty else {
+                if hasFinishReason {
+                    responseFilter.markFinished()
+                }
+                return
+            }
+            guard !responseFilter.isFinished else { return }
+            responseFilter.append(deltaText)
+            await onPartialResult(responseFilter.displayableText)
         }
 
         let translation = responseFilter.finalized().trimmingCharacters(in: .whitespacesAndNewlines)
@@ -937,7 +893,7 @@ final class SentenceTranslationService {
                 return .init(think: .string("low"))
             }
             return .init(think: .bool(false))
-        case .native, .google, .bing, .youdao, .anthropic, .gemini:
+        case .native, .google, .bing, .youdao, .anthropic, .gemini, .magpie:
             return nil
         }
     }
@@ -1116,9 +1072,23 @@ final class SentenceTranslationService {
         configuration: LLMProviderConfiguration,
         endpointPath: String
     ) throws -> URL {
-        let baseURL = configuration.baseURL
+        var baseURL = configuration.baseURL
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if provider == .magpie {
+            // Also accept a pasted chat endpoint when requesting its sibling model catalog.
+            let chatPath = "/chat/completions"
+            if baseURL.hasSuffix(chatPath) {
+                baseURL.removeLast(chatPath.count)
+            }
+            guard let url = URL(string: baseURL),
+                  let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+                  url.host?.isEmpty == false, url.user == nil, url.password == nil,
+                  url.query == nil, url.fragment == nil else {
+                throw SentenceTranslationError.missingConfiguration(provider: provider.displayName, field: "Base URL")
+            }
+            return url.appending(path: endpointPath)
+        }
         let path = endpointPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let urlString = baseURL.hasSuffix(path) ? baseURL : "\(baseURL)/\(path)"
 
@@ -1396,6 +1366,8 @@ extension SentenceTranslationError: LocalizedError {
             return "The translation service returned an invalid response."
         case .captchaRequired:
             return "Bing translation requires a captcha."
+        case .missingConfiguration("Magpie", "Model"):
+            return String(localized: "Choose a Magpie model in Service → Sentence.")
         case .missingConfiguration(let provider, let field):
             return "\(provider) requires \(field)."
         case .providerRejected(let provider, let code, let message):
@@ -1610,10 +1582,6 @@ private struct OpenAIChatCompletionRequest: Encodable {
     let thinking: Thinking?
     let think: ThinkValue?
     let stop: [String]?
-
-    var usesLowLatencyThinking: Bool {
-        reasoningEffort != nil || thinking != nil || think != nil
-    }
 
     init(
         model: String,

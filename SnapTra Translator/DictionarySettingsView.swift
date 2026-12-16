@@ -665,11 +665,7 @@ struct DictionarySettingsView: View {
                 Spacer()
                 Button {
                     Task {
-                        guard !model.settings.localQueriesOnly else { return }
-                        await sentenceLatencyTester.testAll(
-                            sources: sentenceSources,
-                            configurations: model.settings.llmProviderConfigurations
-                        )
+                        await sentenceLatencyTester.testAll(settings: model.settings)
                     }
                 } label: {
                     HStack(spacing: 6) {

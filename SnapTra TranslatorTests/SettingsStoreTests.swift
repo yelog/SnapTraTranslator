@@ -172,10 +172,9 @@ final class SettingsStoreMigrationTests: XCTestCase {
 
         let migrated = SettingsStore.migrateSentenceTranslationSources(existing)
 
-        XCTAssertEqual(migrated.prefix(3).map(\.type), [.native, .google, .youdao])
-        XCTAssertTrue(migrated[0].isEnabled)
-        XCTAssertTrue(migrated[1].isEnabled)
-        XCTAssertFalse(migrated[2].isEnabled)
+        XCTAssertEqual(Array(migrated.prefix(existing.count)), existing)
+        XCTAssertEqual(migrated.filter { $0.type == .magpie }.map(\.isEnabled), [false])
+        XCTAssertEqual(SettingsStore.migrateSentenceTranslationSources(migrated), migrated)
         XCTAssertEqual(
             migrated.filter { $0.type.isLLMProvider }.map(\.type),
             SentenceTranslationSource.SourceType.llmProviderTypes
@@ -232,6 +231,7 @@ final class SettingsStoreMigrationTests: XCTestCase {
             .init(id: UUID(), type: .bing, isEnabled: true),
             .init(id: UUID(), type: .native, isEnabled: true),
             .init(id: UUID(), type: .ollama, isEnabled: true),
+            .init(id: UUID(), type: .magpie, isEnabled: true),
         ]
         let content = ParagraphOverlayContent(
             originalText: "Please charge the battery.",
@@ -239,7 +239,10 @@ final class SettingsStoreMigrationTests: XCTestCase {
             sourceLanguageIdentifier: "en",
             selectedTargetLanguageIdentifier: "zh-Hans"
         )
-        XCTAssertEqual(content.unrequestedSources(in: settings.availableSentenceSources).map(\.type), [.bing, .ollama])
+        XCTAssertEqual(
+            content.unrequestedSources(in: settings.availableSentenceSources).map(\.type),
+            [.bing, .ollama, .magpie]
+        )
         settings.localQueriesOnly = true
         for parallel in [false, true] {
             settings.requestsSentenceTranslationsInParallel = parallel
@@ -248,6 +251,8 @@ final class SettingsStoreMigrationTests: XCTestCase {
         }
         settings.sentenceTranslationSources[1].isEnabled = false
         XCTAssertTrue(settings.initialSentenceTranslationSources.isEmpty)
+        settings.localQueriesOnly = false
+        XCTAssertEqual(settings.availableSentenceSources.filter(\.isEnabled).map(\.type), [.bing, .ollama, .magpie])
     }
 
     func testZhipuProviderNameUsesLocalizedEnglishDisplayName() {
@@ -324,6 +329,48 @@ final class SettingsStoreMigrationTests: XCTestCase {
         XCTAssertEqual(migrated.first { $0.provider == .zhipu }?.model, "glm-4.7-flash")
         XCTAssertEqual(migrated.first { $0.provider == .zhipu }?.baseURL, "https://open.bigmodel.cn/api/paas/v4")
         XCTAssertEqual(migrated.first { $0.provider == .zhipu }?.zhipuRegion, .domestic)
+        XCTAssertEqual(migrated.first { $0.provider == .magpie }?.baseURL, "http://127.0.0.1:3425/v1")
+        XCTAssertEqual(migrated.first { $0.provider == .magpie }?.model, "")
+    }
+
+    func testMagpieDefaultsToDisabledWithAnOptionalAPIKeyAndNoPreselectedModel() throws {
+        let settings = SettingsStore(defaults: makeDefaults(), loginItemStatus: false)
+        let magpie = try XCTUnwrap(settings.sentenceTranslationSources.first { $0.type == .magpie })
+
+        XCTAssertFalse(magpie.isEnabled)
+        XCTAssertEqual(magpie.displayName, "Magpie")
+        XCTAssertTrue(magpie.type.isLLMProvider)
+        XCTAssertFalse(magpie.type.requiresAPIKey)
+        XCTAssertTrue(magpie.type.acceptsOptionalAPIKey)
+        let configuration = try XCTUnwrap(settings.llmProviderConfigurations.first { $0.provider == .magpie })
+        XCTAssertEqual(configuration.baseURL, "http://127.0.0.1:3425/v1")
+        XCTAssertEqual(configuration.model, "")
+    }
+
+    func testMagpieRestoresSourcePriorityAndCustomGatewaySettings() {
+        let defaults = makeDefaults()
+        let settings = SettingsStore(defaults: defaults, loginItemStatus: false)
+        let sources: [SentenceTranslationSource] = [
+            .init(id: UUID(), type: .magpie, isEnabled: true),
+            .init(id: UUID(), type: .google, isEnabled: false),
+            .init(id: UUID(), type: .native, isEnabled: true),
+        ]
+        settings.sentenceTranslationSources = sources
+        settings.updateLLMProviderConfiguration(
+            for: .magpie,
+            model: "custom-model",
+            baseURL: "https://gateway.example/custom/v1"
+        )
+
+        let restored = SettingsStore(defaults: defaults, loginItemStatus: false)
+        XCTAssertEqual(Array(restored.sentenceTranslationSources.prefix(sources.count)), sources)
+        XCTAssertEqual(restored.initialSentenceTranslationSources.map(\.type), [.magpie])
+        XCTAssertEqual(restored.llmProviderConfiguration(for: .magpie).model, "custom-model")
+        XCTAssertEqual(restored.llmProviderConfiguration(for: .magpie).baseURL, "https://gateway.example/custom/v1")
+        XCTAssertEqual(restored.sentenceDestination(.magpie), "Magpie · gateway.example")
+
+        restored.resetLLMProviderConfiguration(for: .magpie)
+        XCTAssertEqual(restored.llmProviderConfiguration(for: .magpie), .defaultConfiguration(for: .magpie))
     }
 
     func testZhipuConfigurationInfersInternationalRegionFromBaseURL() {

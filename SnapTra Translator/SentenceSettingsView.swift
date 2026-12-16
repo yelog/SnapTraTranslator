@@ -81,11 +81,7 @@ struct SentenceSettingsView: View {
                     Spacer()
                     Button {
                         Task {
-                            guard !model.settings.localQueriesOnly else { return }
-                            await latencyTester.testAll(
-                                sources: sources,
-                                configurations: model.settings.llmProviderConfigurations
-                            )
+                            await latencyTester.testAll(settings: model.settings)
                         }
                     } label: {
                         HStack(spacing: 6) {
@@ -156,6 +152,7 @@ struct SentenceServiceRow: View {
     var onConfigurationChange: () -> Void
     @StateObject private var localizationManager = LocalizationManager.shared
     @State private var apiKeyText = ""
+    @State private var showsMagpieModels = false
 
     private var isNativeUnavailable: Bool {
         if source.isNative {
@@ -323,6 +320,10 @@ struct SentenceServiceRow: View {
             Image(systemName: "cpu")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.orange)
+        case .magpie:
+            Image(systemName: "bird.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.indigo)
         }
     }
 
@@ -396,20 +397,8 @@ struct SentenceServiceRow: View {
             return L("Bing Translate")
         case .youdao:
             return L("Youdao Translate")
-        case .openAI:
-            return "OpenAI"
-        case .anthropic:
-            return "Anthropic"
-        case .gemini:
-            return "Gemini"
-        case .deepSeek:
-            return "DeepSeek"
-        case .zhipu:
-            return L("Zhipu")
-        case .ollama:
-            return "Ollama"
-        case .omlx:
-            return "oMLX"
+        default:
+            return source.displayName
         }
     }
 
@@ -419,30 +408,47 @@ struct SentenceServiceRow: View {
         return L("Sends text to %@", settings.sentenceDestination(source.type))
     }
 
+    private var modelBinding: Binding<String> {
+        Binding(
+            get: { settings.llmProviderConfiguration(for: source.type).model },
+            set: { model in
+                let configuration = settings.llmProviderConfiguration(for: source.type)
+                settings.updateLLMProviderConfiguration(for: source.type, model: model, baseURL: configuration.baseURL)
+                onConfigurationChange()
+            }
+        )
+    }
+
     @ViewBuilder
     private var llmConfigurationView: some View {
         VStack(alignment: .leading, spacing: 8) {
             Divider()
                 .padding(.leading, 52)
 
+            if source.type == .magpie {
+                Text(source.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 52)
+            }
+
             llmFieldRow(title: L("Model")) {
-                TextField(
-                    source.type.defaultLLMModel,
-                    text: Binding(
-                        get: {
-                            settings.llmProviderConfiguration(for: source.type).model
-                        },
-                        set: { model in
-                            let configuration = settings.llmProviderConfiguration(for: source.type)
-                            settings.updateLLMProviderConfiguration(
-                                for: source.type,
-                                model: model,
-                                baseURL: configuration.baseURL
-                            )
-                            onConfigurationChange()
+                TextField(source.type == .magpie ? "provider/model" : source.type.defaultLLMModel, text: modelBinding)
+                    .accessibilityLabel(L("Model"))
+                if source.type == .magpie {
+                    Button(L("Choose Model…")) { showsMagpieModels = true }
+                        .controlSize(.small)
+                        .disabled(settings.localQueriesOnly)
+                        .popover(isPresented: $showsMagpieModels) {
+                            if !settings.localQueriesOnly {
+                                MagpieModelPicker(
+                                    baseURL: settings.llmProviderConfiguration(for: .magpie).baseURL,
+                                    selection: modelBinding
+                                )
+                            }
                         }
-                    )
-                )
+                }
             }
 
             if source.type == .zhipu {
@@ -495,7 +501,7 @@ struct SentenceServiceRow: View {
             }
 
             if source.type.requiresAPIKey || source.type.acceptsOptionalAPIKey {
-                llmFieldRow(title: source.type.requiresAPIKey ? L("API Key") : L("API Key Optional")) {
+                llmFieldRow(title: credentialLabel) {
                     SecureField(
                         source.type.requiresAPIKey ? L("Required") : L("Optional"),
                         text: $apiKeyText
@@ -521,6 +527,11 @@ struct SentenceServiceRow: View {
             }
             .padding(.leading, 52)
         }
+    }
+
+    private var credentialLabel: String {
+        if source.type == .magpie { return L("Gateway Key") }
+        return source.type.requiresAPIKey ? L("API Key") : L("API Key Optional")
     }
 
     private func llmFieldRow<Content: View>(
@@ -560,6 +571,84 @@ struct SentenceServiceRow: View {
 
     private func loadAPIKey() {
         apiKeyText = LLMProviderCredentialStore.apiKey(for: source.type) ?? ""
+    }
+}
+
+private struct MagpieModelPicker: View {
+    let baseURL: String
+    @Binding var selection: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+    @State private var models: Result<[String], Error>?
+    @State private var refreshID = 0
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack {
+                TextField(L("Search models and groups"), text: $search)
+                    .textFieldStyle(.roundedBorder)
+                Button(L("Refresh"), systemImage: "arrow.clockwise") {
+                    refreshID += 1
+                }
+                .labelStyle(.iconOnly)
+                .disabled(models == nil)
+            }
+            Group {
+                switch models {
+                case nil:
+                    ProgressView().controlSize(.small)
+                case .failure:
+                    Text(L("Couldn’t load models. Check that Magpie is running and verify the base URL and gateway key."))
+                case .success(let ids):
+                    modelList(ids)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .padding(12)
+        .frame(width: 340, height: 280)
+        .task(id: refreshID) {
+            models = nil
+            do {
+                let ids = try await SentenceTranslationService().magpieModelIDs(baseURL: baseURL)
+                guard !Task.isCancelled else { return }
+                models = .success(ids)
+            } catch {
+                guard !Task.isCancelled else { return }
+                models = .failure(error)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func modelList(_ ids: [String]) -> some View {
+        let matches = search.isEmpty ? ids : ids.filter { $0.localizedCaseInsensitiveContains(search) }
+        if matches.isEmpty {
+            Text(ids.isEmpty ? L("Enable a chat model in Magpie first.") : L("No matching models"))
+                .foregroundStyle(.secondary)
+        } else {
+            List(matches, id: \.self) { id in
+                Button {
+                    selection = id
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(verbatim: id)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        if id == selection {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(id)
+            }
+            .listStyle(.plain)
+        }
     }
 }
 

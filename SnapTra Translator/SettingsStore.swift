@@ -21,6 +21,7 @@ struct SentenceTranslationSource: Identifiable, Codable, Equatable {
         case zhipu
         case ollama
         case omlx
+        case magpie
     }
 
     var displayName: String {
@@ -187,6 +188,7 @@ extension SentenceTranslationSource.SourceType {
         .zhipu,
         .ollama,
         .omlx,
+        .magpie,
     ]
 
     var displayName: String {
@@ -213,6 +215,8 @@ extension SentenceTranslationSource.SourceType {
             return "Ollama"
         case .omlx:
             return "oMLX"
+        case .magpie:
+            return "Magpie"
         }
     }
 
@@ -240,6 +244,8 @@ extension SentenceTranslationSource.SourceType {
             return String(localized: "Local Ollama translation")
         case .omlx:
             return String(localized: "Local oMLX translation")
+        case .magpie:
+            return L("Magpie may forward text to external providers.")
         }
     }
 
@@ -258,14 +264,14 @@ extension SentenceTranslationSource.SourceType {
         switch self {
         case .openAI, .anthropic, .gemini, .deepSeek, .zhipu:
             return true
-        case .native, .google, .bing, .youdao, .ollama, .omlx:
+        case .native, .google, .bing, .youdao, .ollama, .omlx, .magpie:
             return false
         }
     }
 
     var acceptsOptionalAPIKey: Bool {
         switch self {
-        case .ollama, .omlx:
+        case .ollama, .omlx, .magpie:
             return true
         case .native, .google, .bing, .youdao, .openAI, .anthropic, .gemini, .deepSeek, .zhipu:
             return false
@@ -288,6 +294,9 @@ extension SentenceTranslationSource.SourceType {
             return "gpt-oss:20b"
         case .omlx:
             return "qwen3.5"
+        case .magpie:
+            // Only the user's gateway knows which models and routing groups are available.
+            return ""
         case .native, .google, .bing, .youdao:
             return ""
         }
@@ -313,6 +322,8 @@ extension SentenceTranslationSource.SourceType {
             return "http://localhost:11434/v1"
         case .omlx:
             return "http://localhost:8000/v1"
+        case .magpie:
+            return "http://127.0.0.1:3425/v1"
         case .native, .google, .bing, .youdao:
             return ""
         }
@@ -935,35 +946,18 @@ final class SettingsStore: ObservableObject {
     private static func defaultSentenceTranslationSourceDefinitions() -> [
         (type: SentenceTranslationSource.SourceType, isEnabled: Bool)
     ] {
+        let useNative: Bool
         if #available(macOS 15.0, *) {
-            return [
-                (.native, true),
-                (.google, false),
-                (.bing, false),
-                (.youdao, false),
-                (.openAI, false),
-                (.anthropic, false),
-                (.gemini, false),
-                (.deepSeek, false),
-                (.zhipu, false),
-                (.ollama, false),
-                (.omlx, false),
-            ]
+            useNative = true
         } else {
-            return [
-                (.native, false),
-                (.google, false),
-                (.bing, false),
-                (.youdao, true),
-                (.openAI, false),
-                (.anthropic, false),
-                (.gemini, false),
-                (.deepSeek, false),
-                (.zhipu, false),
-                (.ollama, false),
-                (.omlx, false),
-            ]
+            useNative = false
         }
+        return [
+            (.native, useNative),
+            (.google, false),
+            (.bing, false),
+            (.youdao, !useNative),
+        ] + SentenceTranslationSource.SourceType.llmProviderTypes.map { ($0, false) }
     }
 
     private static func persistSentenceTranslationSources(
