@@ -12,6 +12,7 @@
 		42600FB0442E5C482935C055 /* LookupDirectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6753B831E5133F53A37B1D3A /* LookupDirectionTests.swift */; };
 		49229076477461F5BCBECBC3 /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D0878597B29F37191DDAD9BF /* Cocoa.framework */; };
 		4948C18D22CBE0101C82D281 /* SmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 423F1844E7A13D4E51660DC4 /* SmokeTests.swift */; };
+		4C24F20D53D34AAB80E8CF5A /* SentenceReadingCardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DDCD072E34E4F5EB0B80541 /* SentenceReadingCardTests.swift */; };
 		5D5A00000000000000000001 /* InPlaceTranslationLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D5A00000000000000000002 /* InPlaceTranslationLayoutTests.swift */; };
 		640DFE2655144E1B8253C7CE /* SelectedTextPerformanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BC1D9ED0A1A4609A236359B /* SelectedTextPerformanceTests.swift */; };
 		7A5E4A1D46D34829A0F9B1E2 /* SelectedTextReplacementTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A5E4A1D46D34829A0F9B1E3 /* SelectedTextReplacementTests.swift */; };
@@ -20,13 +21,12 @@
 		ACEEECDABF8040D4B09377C9 /* LookupPerformanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D1C751B70E94ABC9BCA765A /* LookupPerformanceTests.swift */; };
 		D300F5E82F67AE35007DD703 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = E1SPARKLE000000000000002 /* Sparkle */; };
 		E1A111111111111111111111 /* HotkeyManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B111111111111111111111 /* HotkeyManagerTests.swift */; };
-		E1A444444444444444444444 /* SelectedTextReplacementCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B444444444444444444444 /* SelectedTextReplacementCoordinatorTests.swift */; };
 		E1A222222222222222222222 /* OCRParagraphGroupingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B222222222222222222222 /* OCRParagraphGroupingTests.swift */; };
 		E1A333333333333333333333 /* ParagraphOverlayLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B333333333333333333333 /* ParagraphOverlayLayoutTests.swift */; };
+		E1A444444444444444444444 /* SelectedTextReplacementCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B444444444444444444444 /* SelectedTextReplacementCoordinatorTests.swift */; };
+		E1A666666666666666666666 /* OCRRecognitionExecutorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B666666666666666666666 /* OCRRecognitionExecutorTests.swift */; };
 		E1A777777777777777777777 /* PermissionGuideLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B777777777777777777777 /* PermissionGuideLayoutTests.swift */; };
 		E1A888888888888888888888 /* PermissionGuideTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B888888888888888888888 /* PermissionGuideTests.swift */; };
-		4C24F20D53D34AAB80E8CF5A /* SentenceReadingCardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DDCD072E34E4F5EB0B80541 /* SentenceReadingCardTests.swift */; };
-		E1A666666666666666666666 /* OCRRecognitionExecutorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B666666666666666666666 /* OCRRecognitionExecutorTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -45,6 +45,7 @@
 		423F1844E7A13D4E51660DC4 /* SmokeTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SmokeTests.swift; sourceTree = "<group>"; };
 		4D1C751B70E94ABC9BCA765A /* LookupPerformanceTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LookupPerformanceTests.swift; sourceTree = "<group>"; };
 		5D5A00000000000000000002 /* InPlaceTranslationLayoutTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = InPlaceTranslationLayoutTests.swift; sourceTree = "<group>"; };
+		5DDCD072E34E4F5EB0B80541 /* SentenceReadingCardTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SentenceReadingCardTests.swift; sourceTree = "<group>"; };
 		6753B831E5133F53A37B1D3A /* LookupDirectionTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LookupDirectionTests.swift; sourceTree = "<group>"; };
 		7A5E4A1D46D34829A0F9B1E3 /* SelectedTextReplacementTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SelectedTextReplacementTests.swift; sourceTree = "<group>"; };
 		9B7C1A1C4F9F4A5A9F7D0001 /* LearningServicePaginationTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LearningServicePaginationTests.swift; sourceTree = "<group>"; };
@@ -54,13 +55,12 @@
 		D0878597B29F37191DDAD9BF /* Cocoa.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Cocoa.framework; path = Platforms/MacOSX.platform/Developer/SDKs/MacOSX15.0.sdk/System/Library/Frameworks/Cocoa.framework; sourceTree = DEVELOPER_DIR; };
 		D3F4D8FE2F14D1A2004035A9 /* SnapTra Translator.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "SnapTra Translator.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		E1B111111111111111111111 /* HotkeyManagerTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = HotkeyManagerTests.swift; sourceTree = "<group>"; };
-		E1B444444444444444444444 /* SelectedTextReplacementCoordinatorTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SelectedTextReplacementCoordinatorTests.swift; sourceTree = "<group>"; };
 		E1B222222222222222222222 /* OCRParagraphGroupingTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OCRParagraphGroupingTests.swift; sourceTree = "<group>"; };
 		E1B333333333333333333333 /* ParagraphOverlayLayoutTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ParagraphOverlayLayoutTests.swift; sourceTree = "<group>"; };
+		E1B444444444444444444444 /* SelectedTextReplacementCoordinatorTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SelectedTextReplacementCoordinatorTests.swift; sourceTree = "<group>"; };
+		E1B666666666666666666666 /* OCRRecognitionExecutorTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OCRRecognitionExecutorTests.swift; sourceTree = "<group>"; };
 		E1B777777777777777777777 /* PermissionGuideLayoutTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PermissionGuideLayoutTests.swift; sourceTree = "<group>"; };
 		E1B888888888888888888888 /* PermissionGuideTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PermissionGuideTests.swift; sourceTree = "<group>"; };
-		5DDCD072E34E4F5EB0B80541 /* SentenceReadingCardTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SentenceReadingCardTests.swift; sourceTree = "<group>"; };
-		E1B666666666666666666666 /* OCRRecognitionExecutorTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OCRRecognitionExecutorTests.swift; sourceTree = "<group>"; };
 		E1D111111111111111111111 /* SnapTra Translator Direct.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; name = "SnapTra Translator Direct.app"; path = "SnapTra Translator.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
