@@ -177,7 +177,6 @@ enum MenuBarIconStyle: String, CaseIterable, Identifiable {
 
 enum SentenceTranslationPresentationMode: String, CaseIterable, Identifiable {
     case overlayPanel
-    case inPlace
     case imageTranslation
 
     var id: String { rawValue }
@@ -186,8 +185,6 @@ enum SentenceTranslationPresentationMode: String, CaseIterable, Identifiable {
         switch self {
         case .overlayPanel:
             return L("Translation Panel")
-        case .inPlace:
-            return L("In-place (Beta)")
         case .imageTranslation:
             return L("Image Translation")
         }

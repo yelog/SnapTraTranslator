@@ -81,27 +81,4 @@ extension ParagraphOverlayContent {
             }
         }
     }
-
-    mutating func applyInPlaceResult(
-        _ state: TranslationResultState,
-        from type: SentenceTranslationSource.SourceType,
-        isComplete: Bool,
-        duration: TimeInterval? = nil
-    ) -> TranslationResultState {
-        if let primarySourceType, let text = completedText(for: primarySourceType) {
-            return .ready(text)
-        }
-        guard isComplete else { return .loading }
-        let terminalState: TranslationResultState
-        if case .ready(let text) = state, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            terminalState = .failed(L("No translation result"))
-        } else {
-            terminalState = state
-        }
-        applyTranslationResult(terminalState, from: type, isComplete: true, duration: duration)
-        if let primarySourceType, let text = completedText(for: primarySourceType) {
-            return .ready(text)
-        }
-        return requestedResults.allSatisfy(\.isComplete) ? terminalState : .loading
-    }
 }

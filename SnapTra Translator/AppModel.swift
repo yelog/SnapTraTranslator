@@ -210,8 +210,6 @@ struct ParagraphOverlayContent: Equatable {
     var showsNativeTranslation: Bool
     var serviceResults: [ServiceTranslationResult]
     var primarySourceType: SentenceTranslationSource.SourceType?
-    var bodyFontSize: CGFloat
-    var useFixedFontSize: Bool
     var languageOptions: [ParagraphTranslationLanguageOption]
     var sourceLanguageIdentifier: String?
     var selectedTargetLanguageIdentifier: String?
@@ -275,8 +273,6 @@ struct ParagraphOverlayContent: Equatable {
         translationState: ParagraphOverlayTranslationState,
         showsNativeTranslation: Bool = true,
         serviceResults: [ServiceTranslationResult] = [],
-        bodyFontSize: CGFloat = 13,
-        useFixedFontSize: Bool = false,
         languageOptions: [ParagraphTranslationLanguageOption] = [],
         sourceLanguageIdentifier: String? = nil,
         selectedTargetLanguageIdentifier: String? = nil,
@@ -289,8 +285,6 @@ struct ParagraphOverlayContent: Equatable {
         self.translationState = translationState
         self.showsNativeTranslation = showsNativeTranslation
         self.serviceResults = serviceResults
-        self.bodyFontSize = bodyFontSize
-        self.useFixedFontSize = useFixedFontSize
         self.languageOptions = languageOptions
         self.sourceLanguageIdentifier = sourceLanguageIdentifier
         self.selectedTargetLanguageIdentifier = selectedTargetLanguageIdentifier
@@ -718,8 +712,6 @@ final class AppModel: ObservableObject {
     )
     private var selectedTextReplacementOperationCancellable: AnyCancellable?
     private var consumedReplacementSessionIDs = Set<UUID>()
-    private var activeInPlaceTranslationContent: InPlaceTranslationContent?
-    private var inPlaceParagraph: ParagraphOverlayContent?
     private(set) var activeInPlaceImageTranslationContent: InPlaceImageTranslationContent?
 
     private var globalMouseMonitor: Any?
@@ -747,7 +739,6 @@ final class AppModel: ObservableObject {
     private let paragraphHighlightWindowController = ParagraphHighlightWindowController()
     var visibleSourceHighlightFrame: CGRect? { paragraphHighlightWindowController.visibleFrame }
     private let manualRegionSelectionWindowController = ManualRegionSelectionWindowController()
-    private let inPlaceTranslationWindowController = InPlaceTranslationWindowController()
     private let inPlaceImageTranslationWindowController = InPlaceImageTranslationWindowController()
     lazy var overlayWindowController = OverlayWindowController(model: self)
     lazy var paragraphWordWindowController = OverlayWindowController(model: self, isParagraphWordPanel: true)
@@ -897,7 +888,7 @@ final class AppModel: ObservableObject {
         isPersistentSentencePresentationPending = false
         persistentOverlaySourceApplicationProcessIdentifier = nil
         isTapKeptOverlayPresented = false
-        hideInPlaceTranslation()
+        hideInPlaceImageTranslation()
         tapKeptOverlayMovementOrigin = nil
         stopOverlayEscapeMonitoring()
         let mouseLocation = NSEvent.mouseLocation
@@ -1182,7 +1173,7 @@ final class AppModel: ObservableObject {
         if isTapKeptOverlayPresented { stopMouseTracking() }
         shouldRestoreParagraphOverlayAfterManualRegionCancel = restoresOverlayOnCancel
         overlayWindowController.hideWindowOnly()
-        hideInPlaceTranslation()
+        hideInPlaceImageTranslation()
         paragraphHighlightWindowController.hide()
         debugOverlayWindowController.hide()
 
@@ -1358,7 +1349,7 @@ final class AppModel: ObservableObject {
         guard !selectedTextReplacementCoordinator.isBusy else { return }
         clearSelectedTextReplacementSession()
         activeLookupMode = .word
-        hideInPlaceTranslation()
+        hideInPlaceImageTranslation()
         cancelActiveLookupWork(outcome: .superseded)
         clearParagraphSourceRegion()
         let lookupID = UUID()
@@ -1391,7 +1382,7 @@ final class AppModel: ObservableObject {
 
     private func startParagraphLookup(at mouseLocation: CGPoint) {
         guard !selectedTextReplacementCoordinator.isBusy else { return }
-        hideInPlaceTranslation()
+        hideInPlaceImageTranslation()
         cancelActiveLookupWork()
         clearParagraphSourceRegion()
         let hoveredTextRequest = settings.sentenceTranslationPresentationMode == .overlayPanel
@@ -1448,7 +1439,7 @@ final class AppModel: ObservableObject {
         isParagraphRegionInteractionActive = true
         cancelPendingParagraphPresentation()
         overlayWindowController.hideWindowOnly()
-        hideInPlaceTranslation()
+        hideInPlaceImageTranslation()
     }
 
     @discardableResult
@@ -2076,9 +2067,7 @@ final class AppModel: ObservableObject {
         let initialContent = makeSentenceContent(
             originalText: snapshot.text,
             languagePair: languagePair,
-            sources: sources,
-            bodyFontSize: 14,
-            useFixedFontSize: true
+            sources: sources
         )
         updateOverlay(state: .paragraphResult(initialContent), anchor: mouseLocation)
         await performSentenceTranslations(
@@ -2190,22 +2179,9 @@ final class AppModel: ObservableObject {
                 let initialContent = makeSentenceContent(
                     originalText: text,
                     languagePair: languagePair,
-                    sources: sources,
-                    bodyFontSize: estimatedDisplayFontSize(from: [line], in: capture.region.rect)
+                    sources: sources
                 )
-                let usesInPlaceTranslation = shouldUseInPlaceSentenceTranslation(for: lineRect, text: text)
-                if usesInPlaceTranslation && !sources.isEmpty {
-                    showInPlaceTranslationLoading(
-                        paragraph: initialContent,
-                        rect: lineRect,
-                        lineRects: [lineRect],
-                        captureImage: capture.image,
-                        captureRect: capture.region.rect
-                    )
-                    overlayWindowController.hideWindowOnly()
-                } else {
-                    updateOverlay(state: .paragraphResult(initialContent), anchor: mouseLocation)
-                }
+                updateOverlay(state: .paragraphResult(initialContent), anchor: mouseLocation)
 
                 await performSentenceTranslations(
                     originalText: text,
@@ -2237,25 +2213,9 @@ final class AppModel: ObservableObject {
                     originalText: paragraph.text,
                     ocrStructure: structure,
                     languagePair: languagePair,
-                    sources: sources,
-                    bodyFontSize: OCRService.estimatedDisplayFontSize(for: paragraph, in: capture.region.rect)
+                    sources: sources
                 )
-                let usesInPlaceTranslation = shouldUseInPlaceSentenceTranslation(
-                    for: paragraphRect,
-                    text: paragraph.text
-                )
-                if usesInPlaceTranslation && !sources.isEmpty {
-                    showInPlaceTranslationLoading(
-                        paragraph: initialContent,
-                        rect: paragraphRect,
-                        lineRects: paragraph.lines.map { screenRect(for: $0.boundingBox, in: capture.region.rect) },
-                        captureImage: capture.image,
-                        captureRect: capture.region.rect
-                    )
-                    overlayWindowController.hideWindowOnly()
-                } else {
-                    updateOverlay(state: .paragraphResult(initialContent), anchor: mouseLocation)
-                }
+                updateOverlay(state: .paragraphResult(initialContent), anchor: mouseLocation)
 
                 await performSentenceTranslations(
                     originalText: paragraph.text,
@@ -2299,7 +2259,7 @@ final class AppModel: ObservableObject {
                 showImageTranslationError(L("Capture failed"))
                 return
             }
-            hideInPlaceTranslation()
+            hideInPlaceImageTranslation()
             if let contextWord {
                 presentManualTextEntryFallback(anchor: anchor, reason: .captureFailed, contextWord: contextWord)
                 return
@@ -2348,7 +2308,6 @@ final class AppModel: ObservableObject {
                 return
             }
 
-            let bodyFontSize = estimatedDisplayFontSize(from: lines, in: capture.region.rect)
             let languagePair = resolveParagraphLanguagePair(for: text)
             let sourceLanguage = languagePair.sourceLanguage
 
@@ -2361,25 +2320,9 @@ final class AppModel: ObservableObject {
                 originalText: text,
                 ocrStructure: structure,
                 languagePair: languagePair,
-                sources: sources,
-                bodyFontSize: bodyFontSize
+                sources: sources
             )
-            let usesInPlaceTranslation = shouldUseInPlaceSentenceTranslation(
-                for: capture.region.rect,
-                text: text
-            )
-            if usesInPlaceTranslation && !sources.isEmpty {
-                showInPlaceTranslationLoading(
-                    paragraph: initialContent,
-                    rect: capture.region.rect,
-                    lineRects: lines.map { screenRect(for: $0.boundingBox, in: capture.region.rect) },
-                    captureImage: capture.image,
-                    captureRect: capture.region.rect
-                )
-                overlayWindowController.hideWindowOnly()
-            } else {
-                updateOverlay(state: .paragraphResult(initialContent), anchor: anchor)
-            }
+            updateOverlay(state: .paragraphResult(initialContent), anchor: anchor)
 
             await performSentenceTranslations(
                 originalText: text,
@@ -3121,9 +3064,7 @@ final class AppModel: ObservableObject {
         originalText: String,
         ocrStructure: ParagraphTextStructure? = nil,
         languagePair: LookupLanguagePair,
-        sources: [SentenceTranslationSource],
-        bodyFontSize: CGFloat,
-        useFixedFontSize: Bool = false
+        sources: [SentenceTranslationSource]
     ) -> ParagraphOverlayContent {
         ParagraphOverlayContent(
             originalText: originalText,
@@ -3131,8 +3072,6 @@ final class AppModel: ObservableObject {
             translationState: initialTranslationState(for: sources),
             showsNativeTranslation: sources.contains(where: \.isNative),
             serviceResults: sources.filter { !$0.isNative }.map { makeServiceTranslationResult(for: $0) },
-            bodyFontSize: bodyFontSize,
-            useFixedFontSize: useFixedFontSize,
             languageOptions: paragraphLanguageOptions(for: languagePair),
             sourceLanguageIdentifier: languagePair.sourceIdentifier,
             selectedTargetLanguageIdentifier: languagePair.targetIdentifier
@@ -3300,25 +3239,6 @@ final class AppModel: ObservableObject {
         anchor: CGPoint
     ) {
         guard !Task.isCancelled, activeLookupID == lookupID else { return }
-
-        if var display = activeInPlaceTranslationContent {
-            guard var paragraph = inPlaceParagraph, display.translationState == .loading else { return }
-            let result = paragraph.applyInPlaceResult(state, from: sourceType, isComplete: isComplete, duration: duration)
-            switch result {
-            case .loading:
-                inPlaceParagraph = paragraph
-            case .ready(let text):
-                inPlaceParagraph = nil
-                display.translationState = .ready(text)
-                presentInPlaceTranslationContent(display)
-            case .failed:
-                // The normal panel can show each failure and lets the reader retry or choose another service.
-                hideInPlaceTranslation()
-                paragraphHighlightWindowController.hide()
-                updateOverlay(state: .paragraphResult(paragraph), anchor: anchor)
-            }
-            return
-        }
 
         updateParagraphOverlayContent(for: lookupID, anchor: anchor) { content in
             content.applyTranslationResult(state, from: sourceType, isComplete: isComplete, duration: duration)
@@ -4558,60 +4478,6 @@ final class AppModel: ObservableObject {
         )
     }
 
-    private func shouldUseInPlaceSentenceTranslation(for rect: CGRect, text: String) -> Bool {
-        guard settings.sentenceTranslationPresentationMode == .inPlace else {
-            return false
-        }
-
-        guard rect.width >= 40, rect.height >= 14 else {
-            return false
-        }
-
-        let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedText.isEmpty, trimmedText.count <= 800 else {
-            return false
-        }
-
-        return true
-    }
-
-    private func showInPlaceTranslationLoading(
-        paragraph: ParagraphOverlayContent,
-        rect: CGRect,
-        lineRects: [CGRect],
-        captureImage: CGImage?,
-        captureRect: CGRect
-    ) {
-        let style = InPlaceTranslationStyleResolver.resolve(
-            captureImage: captureImage,
-            captureRect: captureRect,
-            sourceRect: rect,
-            sourceLineRects: lineRects
-        )
-        inPlaceParagraph = paragraph
-        let content = InPlaceTranslationContent(
-            originalText: paragraph.originalText ?? "",
-            translationState: .loading,
-            sourceRect: rect,
-            sourceLineRects: lineRects,
-            bodyFontSize: paragraph.bodyFontSize,
-            style: style
-        )
-        presentInPlaceTranslationContent(content)
-        syncOverlayDismissalMonitoring()
-    }
-
-    private func presentInPlaceTranslationContent(_ content: InPlaceTranslationContent) {
-        activeInPlaceTranslationContent = content
-        if content.translationState != .loading {
-            paragraphHighlightWindowController.hide()
-        }
-        inPlaceTranslationWindowController.show(
-            content: content,
-            selectionMode: paragraphSourceRegion?.selectionMode
-        )
-    }
-
     private func showInPlaceImageTranslation(
         state: InPlaceImageTranslationState,
         rect: CGRect
@@ -4638,18 +4504,9 @@ final class AppModel: ObservableObject {
         showInPlaceImageTranslation(state: state, rect: content.sourceRect)
     }
 
-    private func hideInPlaceTranslation() {
-        inPlaceParagraph = nil
-        activeInPlaceTranslationContent = nil
+    private func hideInPlaceImageTranslation() {
         activeInPlaceImageTranslationContent = nil
-        inPlaceTranslationWindowController.hide()
         inPlaceImageTranslationWindowController.hide()
-    }
-
-    private func estimatedDisplayFontSize(from lines: [RecognizedTextLine], in captureRect: CGRect) -> CGFloat {
-        guard !lines.isEmpty else { return 14 }
-        let averageHeight = lines.map(\.boundingBox.height).reduce(0, +) / CGFloat(lines.count)
-        return max(11, averageHeight * captureRect.height * 0.75)
     }
 
     private static func lookupDictionarySection(
@@ -4880,7 +4737,7 @@ final class AppModel: ObservableObject {
     ) {
         pendingWordFailure = nil
         if case .paragraphResult(let content) = overlayState, content.pendingImage != nil {
-            hideInPlaceTranslation()
+            hideInPlaceImageTranslation()
             overlayState = .idle
             overlayWindowController.hideWindowOnly()
         }
@@ -4914,7 +4771,7 @@ final class AppModel: ObservableObject {
         cancelPendingParagraphPresentation()
         cancelPendingOverlayLayoutRefresh()
         speechService.stopSpeaking()
-        hideInPlaceTranslation()
+        hideInPlaceImageTranslation()
         if overlayState != .idle {
             overlayState = .idle
         }
@@ -5018,12 +4875,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private var isInPlaceTranslationPresented: Bool {
-        activeInPlaceTranslationContent != nil || activeInPlaceImageTranslationContent != nil
-    }
-
     private var isSentenceTranslationPresented: Bool {
-        isParagraphOverlayPresented || isInPlaceTranslationPresented
+        isParagraphOverlayPresented || activeInPlaceImageTranslationContent != nil
     }
 
     private var isPersistentOverlayPresented: Bool {
@@ -5165,7 +5018,6 @@ final class AppModel: ObservableObject {
                 visibleParagraphWordFrame,
                 visibleSourceHighlightFrame,
                 activeParagraphRect,
-                inPlaceTranslationWindowController.visibleFrame,
                 inPlaceImageTranslationWindowController.visibleFrame,
             ]
         )

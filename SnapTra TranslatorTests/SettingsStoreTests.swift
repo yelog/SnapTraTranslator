@@ -563,37 +563,34 @@ final class SettingsStoreMigrationTests: XCTestCase {
         )
     }
 
-    func testLoadsPersistedSentenceTranslationPresentationMode() {
+    func testRetiredInPlaceModeReturnsToPanelWithoutEnablingImageTranslation() {
         let defaults = makeDefaults()
-        defaults.set(
-            SentenceTranslationPresentationMode.inPlace.rawValue,
-            forKey: AppSettingKey.sentenceTranslationPresentationMode
-        )
+        let key = AppSettingKey.sentenceTranslationPresentationMode
+        defaults.set("inPlace", forKey: key)
 
         let settings = SettingsStore(defaults: defaults, loginItemStatus: false)
 
-        XCTAssertEqual(settings.sentenceTranslationPresentationMode, .inPlace)
+        XCTAssertEqual(settings.sentenceTranslationPresentationMode, .overlayPanel)
+        XCTAssertEqual(defaults.string(forKey: key), SentenceTranslationPresentationMode.overlayPanel.rawValue)
+        XCTAssertFalse(settings.imageTranslationSource.isEnabled)
     }
 
-    func testSentenceTranslationPresentationModeIncludesImageTranslation() {
+    func testSentenceDisplayOffersOnlyPanelAndImageAndRestoresSavedImageMode() {
+        let defaults = makeDefaults()
+        defaults.set("imageTranslation", forKey: AppSettingKey.sentenceTranslationPresentationMode)
+        let settings = SettingsStore(defaults: defaults, loginItemStatus: false)
+        XCTAssertEqual(settings.sentenceTranslationPresentationMode, .imageTranslation)
+        XCTAssertEqual(SentenceTranslationPresentationMode.allCases, [.overlayPanel, .imageTranslation])
+
         let localizationManager = LocalizationManager.shared
         localizationManager.setLanguage(.english)
         defer { localizationManager.setLanguage(.system) }
 
-        XCTAssertTrue(SentenceTranslationPresentationMode.allCases.contains(.imageTranslation))
-        XCTAssertEqual(SentenceTranslationPresentationMode.imageTranslation.displayName, "Image Translation")
-    }
-
-    func testTemporaryDisplayIsDistinctFromWritingToSelection() {
-        let localizationManager = LocalizationManager.shared
-        defer { localizationManager.setLanguage(.system) }
-
-        localizationManager.setLanguage(.english)
-        XCTAssertEqual(SentenceTranslationPresentationMode.inPlace.displayName, "In place (document unchanged)")
+        XCTAssertEqual(SentenceTranslationPresentationMode.allCases.map(\.displayName), ["Translation Panel", "Image Translation"])
         XCTAssertEqual(L("Replace Original"), "Replace Selection with Translation (Beta)")
 
         localizationManager.setLanguage(.chineseSimplified)
-        XCTAssertEqual(SentenceTranslationPresentationMode.inPlace.displayName, "原位显示（不改文档）")
+        XCTAssertEqual(SentenceTranslationPresentationMode.allCases.map(\.displayName), ["翻译面板", "图片翻译"])
         XCTAssertEqual(L("Replace Original"), "用译文替换选区（Beta）")
     }
 
@@ -872,11 +869,6 @@ final class ParagraphRegionLoadingOverlayPolicyTests: XCTestCase {
         XCTAssertTrue(
             ParagraphRegionLoadingOverlayPolicy.shouldShowLoadingOverlay(
                 presentationMode: .overlayPanel
-            )
-        )
-        XCTAssertFalse(
-            ParagraphRegionLoadingOverlayPolicy.shouldShowLoadingOverlay(
-                presentationMode: .inPlace
             )
         )
         XCTAssertFalse(

@@ -708,15 +708,15 @@ final class ParagraphOverlayLayoutTests: XCTestCase {
         ))
     }
 
-    func testOutsideClickPolicyProtectsInPlaceTranslationFrame() {
-        let inPlaceFrame = CGRect(x: 420, y: 240, width: 360, height: 100)
+    func testOutsideClickPolicyProtectsImageTranslationFrame() {
+        let imageFrame = CGRect(x: 420, y: 240, width: 360, height: 100)
 
         XCTAssertFalse(ParagraphOutsideClickDismissalPolicy.shouldDismiss(
             mouseLocation: CGPoint(x: 500, y: 280),
             isSentenceTranslationPresented: true,
             isParagraphOverlayPinned: true,
             isRegionInteractionActive: false,
-            protectedFrames: [nil, nil, inPlaceFrame]
+            protectedFrames: [nil, nil, imageFrame]
         ))
 
         XCTAssertTrue(ParagraphOutsideClickDismissalPolicy.shouldDismiss(
@@ -724,7 +724,7 @@ final class ParagraphOverlayLayoutTests: XCTestCase {
             isSentenceTranslationPresented: true,
             isParagraphOverlayPinned: true,
             isRegionInteractionActive: false,
-            protectedFrames: [nil, nil, inPlaceFrame]
+            protectedFrames: [nil, nil, imageFrame]
         ))
     }
 

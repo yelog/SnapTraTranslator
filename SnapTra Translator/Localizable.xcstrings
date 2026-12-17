@@ -7078,41 +7078,6 @@
         }
       }
     },
-    "In-place (Beta)" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "In place (document unchanged)"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "元の位置に表示（書類は変更しません）"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "원래 위치에 표시(문서 유지)"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原位显示（不改文档）"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原位顯示（不修改文件）"
-          }
-        }
-      }
-    },
     "Include repeated lookups" : {
       "extractionState" : "manual",
       "localizations" : {
