@@ -24,6 +24,8 @@ SnapTra requires macOS 14 or later. Apple Translation requires macOS 15 or later
 
 The menu shows your current shortcut and enabled gestures. In General, choose Shift, Control, Option, Command or Fn. In the direct edition, select text in another app, point to the selection and press the shortcut. Optional clipboard fallback uses ⌘C if Accessibility cannot read it. **Image Translation** overlays the translation on screen without changing the document. In the direct edition, **Replace Selection with Translation (Beta)** tries to paste into an editable selection in the original app. Check the result there before retrying.
 
+**Copying text from a translated image** — With local image rendering, the pointer turns into an I-beam over translated text. Drag to select text, release the mouse button, then press ⌘C to copy. You can also right-click to copy the selection, a block, or all translations. For Baidu images and plain-text fallbacks, drag to select the full translation and press ⌘C to copy it.
+
 ## What stays on your Mac and what can leave it
 
 | Action | Data handled by SnapTra |
