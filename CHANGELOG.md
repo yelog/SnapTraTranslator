@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.11-beta.12] - 2026-12-17
+
+### Added
+
+- Use Local image rendering to translate text over the original screenshot. Follow progress inside the selection as SnapTra groups text by column and paragraph and matches the surrounding colors.
+- Choose one enabled sentence service for local rendering. Screenshots stay on your Mac. Apple Translation keeps text local too. If you choose Magpie, SnapTra sends recognized text to your gateway automatically, and Magpie may forward it to other services.
+- Translate sentences with Magpie and search the available models for each language model service in Settings.
+- Type a single word in the translation panel to see dictionary results below the editor.
+- Follow step-by-step guidance in System Settings when granting permissions to the direct download.
+
+### Changed
+
+- View Context now expands clipped sentences and list items. It automatically sends the recognized text, even a partial excerpt, to your configured translation services without a second prompt.
+- If you used “In place (document unchanged)”, SnapTra now opens the Translation Panel. To show translations over the original, choose General → Sentence Display → Image Translation and enable an image service under Service → Sentence.
+
 ## [1.3.11-beta.11] - 2026-12-14
 
 ### Added
