@@ -7,12 +7,18 @@ struct ImageTranslationOverlayLayout {
     let imageRect: CGRect
     let statusCenter: CGPoint?
 
-    init(sourceRect: CGRect, screenFrame: CGRect, visibleFrame: CGRect, showsError: Bool = false) {
+    init(
+        sourceRect: CGRect,
+        screenFrame: CGRect,
+        visibleFrame: CGRect,
+        showsError: Bool = false,
+        reservesStatus: Bool = true
+    ) {
         var panel = sourceRect.insetBy(dx: -3, dy: -3).intersection(screenFrame)
         var center: CGPoint?
         let statusWidth: CGFloat = showsError ? min(400, visibleFrame.width) : 128
         let statusHeight: CGFloat = showsError ? 64 : 40
-        if visibleFrame.width >= statusWidth {
+        if reservesStatus, visibleFrame.width >= statusWidth {
             let x = min(max(sourceRect.midX, visibleFrame.minX + statusWidth / 2), visibleFrame.maxX - statusWidth / 2)
             // AppKit counts up from the bottom of the screen.
             for y in [sourceRect.maxY + statusHeight / 2, sourceRect.minY - statusHeight / 2] {
@@ -45,6 +51,7 @@ struct ImageTranslationFrame: View {
     let isLoading: Bool
     let elapsed: TimeInterval
     var reduceMotion = false
+    var showsStatus = true
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
@@ -52,7 +59,7 @@ struct ImageTranslationFrame: View {
             Canvas { context, _ in
                 drawOutline(in: &context)
             }
-            if isLoading, let center = layout.statusCenter {
+            if isLoading, showsStatus, let center = layout.statusCenter {
                 Label(L("Translating"), systemImage: "character.bubble")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.white)

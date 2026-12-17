@@ -69,7 +69,18 @@ nonisolated enum LocalImageRenderer {
         /// Vision coordinates, in reading order, relative to this capture.
         let lineRects: [CGRect]
         let translation: String
-        var mention: String? = nil
+        let mention: String?
+
+        init(lineRects: [CGRect], translation: String, mention: String? = nil) {
+            self.lineRects = lineRects
+            self.translation = translation.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.mention = mention
+        }
+    }
+
+    struct Output: Sendable {
+        let data: Data
+        let text: ImageTranslationText
     }
 
     private enum Background {
@@ -130,7 +141,7 @@ nonisolated enum LocalImageRenderer {
         case paragraph(CTFrame, CGRect)
     }
 
-    static func render(image: CGImage, blocks: [Block], preserving: [CGRect] = []) throws -> Data? {
+    static func render(image: CGImage, blocks: [Block], preserving: [CGRect] = []) throws -> Output? {
         try Task.checkCancellation()
         let space = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB()
         guard !blocks.isEmpty,
@@ -154,7 +165,7 @@ nonisolated enum LocalImageRenderer {
         let originals = blocks.map { $0.lineRects.map(pixelRect) }
         let boxes = originals.flatMap { $0 }.filter { !$0.isEmpty }
         var reserved = preserving.map(pixelRect).filter { !$0.isEmpty }
-        var plans: [(rows: [Row], layout: Layout)] = []
+        var plans: [(rows: [Row], layout: Layout, text: String)] = []
         for (index, block) in blocks.enumerated() {
             try Task.checkCancellation()
             let rows = try originals[index].compactMap { box -> Row? in
@@ -171,15 +182,15 @@ nonisolated enum LocalImageRenderer {
             // Keep the original baselines where possible. For expanded text,
             // try the paragraph's whitespace before shrinking the type further.
             if let labels = layout(block, in: rows, scales: [0.94, 0.86, 0.78, 0.70]) {
-                plans.append((rows, .lines(labels)))
+                plans.append((rows, .lines(labels), block.translation))
             } else if let layout = paragraphLayout(block, rows: rows, canvas: canvas, isFree: { area in
                 !reserved.contains(where: area.intersects) && !originals.indices.contains { other in
                     other != index && originals[other].contains(where: area.intersects)
                 }
             }) {
-                plans.append((rows, layout))
+                plans.append((rows, layout, block.translation))
             } else if let labels = layout(block, in: rows, scales: [0.60, 0.50]) {
-                plans.append((rows, .lines(labels)))
+                plans.append((rows, .lines(labels), block.translation))
             } else {
                 reserved.append(contentsOf: originals[index].filter { !$0.isEmpty })
             }
@@ -211,8 +222,10 @@ nonisolated enum LocalImageRenderer {
         try Task.checkCancellation()
         guard plans.count > rejected.count else { return nil }
 
+        var text = ImageTranslationText("")
         for (index, plan) in plans.enumerated() where !rejected.contains(index) {
             try Task.checkCancellation()
+            let block = text.append(plan.text)
             for row in plan.rows {
                 row.erase(in: canvas)
             }
@@ -221,18 +234,27 @@ nonisolated enum LocalImageRenderer {
                 canvas.clip(to: area)
                 CTFrameDraw(frame, canvas)
                 canvas.restoreGState()
+                guard let lines = CTFrameGetLines(frame) as? [CTLine], !lines.isEmpty else { continue }
+                var origins = [CGPoint](repeating: .zero, count: lines.count)
+                CTFrameGetLineOrigins(frame, CFRange(), &origins)
+                for (line, origin) in zip(lines, origins) {
+                    let baseline = CGPoint(x: area.minX + origin.x, y: area.minY + origin.y)
+                    text.record(line, at: baseline, clippedTo: area, block: block)
+                }
                 continue
             }
             guard case .lines(let labels) = plan.layout else { continue }
             for label in labels {
                 let ink = CTLineGetBoundsWithOptions(label.line, .useGlyphPathBounds)
                 let x = label.centered ? label.rect.midX - ink.midX : label.rect.minX - ink.minX
+                let baseline = CGPoint(x: x, y: label.rect.midY - ink.midY)
                 canvas.saveGState()
                 canvas.clip(to: label.rect)
                 canvas.setFillColor(label.ink)
-                canvas.textPosition = CGPoint(x: x, y: label.rect.midY - ink.midY)
+                canvas.textPosition = baseline
                 CTLineDraw(label.line, canvas)
                 canvas.restoreGState()
+                text.record(label.line, at: baseline, clippedTo: label.rect, block: block)
             }
         }
 
@@ -243,7 +265,7 @@ nonisolated enum LocalImageRenderer {
         else { return nil }
         CGImageDestinationAddImage(destination, output, nil)
         guard CGImageDestinationFinalize(destination) else { return nil }
-        return data as Data
+        return Output(data: data as Data, text: text)
     }
 
     /// Vision may include a few pixels of the same blank leading in two rows.
@@ -452,7 +474,7 @@ nonisolated enum LocalImageRenderer {
         guard isFree(area), hasClearGaps(in: area, rows: rows, canvas: canvas) else { return nil }
 
         let path = CGPath(rect: area, transform: nil)
-        let text = block.translation.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = block.translation
         guard !text.isEmpty else { return nil }
         let largest = max(10, floor(height * 0.9))
         let smallest = max(10, floor(height * 0.5))
@@ -499,7 +521,7 @@ nonisolated enum LocalImageRenderer {
     }
 
     private static func layout(_ block: Block, in rows: [Row], scales: [CGFloat]) -> [Label]? {
-        let text = block.translation.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = block.translation
         guard !text.isEmpty, let height = rows.map(\.rect.height).min() else { return nil }
         let bold = height >= 40 || (rows.count == 1 && rows[0].centered)
         guard height >= 10 else { return nil }

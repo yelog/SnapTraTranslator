@@ -2200,6 +2200,116 @@ extension SentenceReadingCardTests {
         XCTAssertEqual(model.overlayState, .idle)
     }
 
+    func testImageRegionDragCancellationRestoresPendingPreviewWithoutStartingLookup() async throws {
+        let provider = SentenceTranslationSource.SourceType.omlx
+        let model = try makeModel()
+        LLMProviderCredentialStore.setTestAPIKeyOverride("", for: provider)
+        defer {
+            model.dismissOverlay()
+            LLMProviderCredentialStore.clearTestAPIKeyOverrides()
+            MockLLMURLProtocol.requestHandler = nil
+        }
+        MockLLMURLProtocol.requestHandler = { _ in
+            XCTFail("Unexpected request before confirmation")
+            throw URLError(.cancelled)
+        }
+        let (id, card) = try await prepareImageTranslation(in: model, provider: provider)
+        let pending = try XCTUnwrap(card)
+        let rect = pending.rect
+        let controller = model.inPlaceImageTranslationWindowController
+        let bottomRight = try XCTUnwrap(
+            controller.handleWindow(for: .bottomRight)?.contentView as? ImageTranslationRegionHandleView
+        )
+        let start = CGPoint(x: rect.maxX, y: rect.minY)
+        func beginDrag() {
+            bottomRight.onPressed?(start)
+            bottomRight.onDragged?(CGPoint(x: start.x + 8, y: start.y - 4))
+        }
+
+        XCTAssertEqual(model.activeLookupID, id)
+        XCTAssertTrue(model.overlayWindowController.isVisible)
+        beginDrag()
+        XCTAssertTrue(controller.isDraggingRegion)
+        XCTAssertFalse(model.overlayWindowController.isVisible)
+
+        let escape = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53
+        ))
+        XCTAssertTrue(model.handleOverlayEscapeKey(escape))
+        XCTAssertFalse(controller.isDraggingRegion)
+        XCTAssertEqual(model.activeLookupID, id)
+        XCTAssertEqual(
+            model.activeInPlaceImageTranslationContent,
+            InPlaceImageTranslationContent(state: .awaitingConfirmation, sourceRect: rect)
+        )
+        XCTAssertTrue(model.overlayWindowController.isVisible)
+        guard case .paragraphResult(let content) = model.overlayState else {
+            return XCTFail("Expected the pending image preview to remain")
+        }
+        XCTAssertEqual(content.pendingImage?.id, id)
+
+        beginDrag()
+        XCTAssertTrue(controller.isDraggingRegion)
+        XCTAssertFalse(model.overlayWindowController.isVisible)
+        NotificationCenter.default.post(name: NSApplication.willResignActiveNotification, object: nil)
+        XCTAssertFalse(controller.isDraggingRegion)
+        XCTAssertEqual(model.activeLookupID, id)
+        XCTAssertEqual(model.activeInPlaceImageTranslationContent?.sourceRect, rect)
+        XCTAssertEqual(model.activeInPlaceImageTranslationContent?.state, .awaitingConfirmation)
+        XCTAssertTrue(model.overlayWindowController.isVisible)
+    }
+
+    func testImageRegionResizeCommitRetranslatesAtFinalRectOnce() async throws {
+        let provider = SentenceTranslationSource.SourceType.omlx
+        let model = try makeModel()
+        LLMProviderCredentialStore.setTestAPIKeyOverride("", for: provider)
+        defer {
+            model.dismissOverlay()
+            LLMProviderCredentialStore.clearTestAPIKeyOverrides()
+            MockLLMURLProtocol.requestHandler = nil
+        }
+        MockLLMURLProtocol.requestHandler = { _ in
+            XCTFail("Unexpected request after region resize")
+            throw URLError(.cancelled)
+        }
+        let (_, card) = try await prepareImageTranslation(in: model, provider: provider)
+        let pending = try XCTUnwrap(card)
+        let source = pending.rect
+        let screen = try XCTUnwrap(NSScreen.screens.first {
+            $0.frame.contains(CGPoint(x: source.midX, y: source.midY))
+        } ?? NSScreen.main)
+        model.settings.sentenceTranslationPresentationMode = .overlayPanel
+        let controller = model.inPlaceImageTranslationWindowController
+        let bottomRight = try XCTUnwrap(
+            controller.handleWindow(for: .bottomRight)?.contentView as? ImageTranslationRegionHandleView
+        )
+        let start = CGPoint(x: source.maxX, y: source.minY)
+        let end = CGPoint(x: start.x + 24, y: start.y - 12)
+        let expected = ImageTranslationRegionGeometry.resizedRect(
+            from: source,
+            handle: .bottomRight,
+            screenDelta: CGSize(width: 24, height: -12),
+            screenFrame: screen.frame
+        )
+        bottomRight.onPressed?(start)
+        bottomRight.onDragged?(CGPoint(x: start.x + 8, y: start.y - 4))
+        XCTAssertTrue(controller.isDraggingRegion)
+        bottomRight.onReleased?(end)
+
+        XCTAssertFalse(controller.isDraggingRegion)
+        XCTAssertEqual(controller.visibleFrame, expected)
+        XCTAssertEqual(model.activeInPlaceImageTranslationContent?.sourceRect, expected)
+        XCTAssertEqual(
+            model.activeInPlaceImageTranslationContent?.state,
+            .failed(L("Settings changed. Select the area again."))
+        )
+        XCTAssertNil(model.activeLookupID)
+        XCTAssertTrue(model.isParagraphOverlayPinned)
+        XCTAssertEqual(model.overlayState, .idle)
+        XCTAssertFalse(model.overlayWindowController.isVisible)
+    }
+
     func testReadOnlyReviewDoesNotInvalidateReplacementOrChangeSettings() throws {
         let model = try makeModel()
         defer { model.dismissOverlay() }

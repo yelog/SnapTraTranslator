@@ -467,7 +467,7 @@ struct LocalImageTranslation: Equatable {
     }
 
     enum Result {
-        case image(Data)
+        case image(LocalImageRenderer.Output)
         case text(String)
         case unchanged
         case changedValue
@@ -513,8 +513,8 @@ struct LocalImageTranslation: Equatable {
         // A selection containing only names or already-translated words
         // should not be covered with a duplicate copy of the source text.
         if drawing.isEmpty { return keptOriginal ? .changedValue : .unchanged }
-        if let png = try await Self.render(image: image, blocks: drawing, preserving: preserving) {
-            return .image(png)
+        if let image = try await Self.render(image: image, blocks: drawing, preserving: preserving) {
+            return .image(image)
         }
         return .text(output.joined(separator: "\n"))
     }
@@ -522,7 +522,7 @@ struct LocalImageTranslation: Equatable {
     @concurrent
     private static func render(
         image: CGImage, blocks: [LocalImageRenderer.Block], preserving: [CGRect]
-    ) async throws -> Data? {
+    ) async throws -> LocalImageRenderer.Output? {
         try LocalImageRenderer.render(image: image, blocks: blocks, preserving: preserving)
     }
 }

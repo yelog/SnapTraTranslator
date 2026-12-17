@@ -531,6 +531,10 @@ enum TapKeptOverlayPersistencePolicy {
 enum OverlayEscapeDismissalPolicy {
     private static let escapeKeyCode: UInt16 = 53
 
+    static func isEscapeKey(_ keyCode: UInt16) -> Bool {
+        keyCode == escapeKeyCode
+    }
+
     static func shouldMonitor(
         isParagraphOverlayPresented: Bool,
         isTapKeptOverlayPresented: Bool
@@ -543,7 +547,7 @@ enum OverlayEscapeDismissalPolicy {
         isParagraphOverlayPresented: Bool,
         isTapKeptOverlayPresented: Bool
     ) -> Bool {
-        keyCode == escapeKeyCode
+        isEscapeKey(keyCode)
             && shouldMonitor(
                 isParagraphOverlayPresented: isParagraphOverlayPresented,
                 isTapKeptOverlayPresented: isTapKeptOverlayPresented
@@ -739,7 +743,7 @@ final class AppModel: ObservableObject {
     private let paragraphHighlightWindowController = ParagraphHighlightWindowController()
     var visibleSourceHighlightFrame: CGRect? { paragraphHighlightWindowController.visibleFrame }
     private let manualRegionSelectionWindowController = ManualRegionSelectionWindowController()
-    private let inPlaceImageTranslationWindowController = InPlaceImageTranslationWindowController()
+    let inPlaceImageTranslationWindowController = InPlaceImageTranslationWindowController()
     lazy var overlayWindowController = OverlayWindowController(model: self)
     lazy var paragraphWordWindowController = OverlayWindowController(model: self, isParagraphWordPanel: true)
     private let startupLanguageAvailabilityRetryDelays: [UInt64] = [
@@ -856,6 +860,12 @@ final class AppModel: ObservableObject {
                 self.startParagraphRegionLookup(rect, selectionMode: .cursorParagraph)
             }
         }
+        inPlaceImageTranslationWindowController.onRegionInteractionBegan = { [weak self] in
+            self?.handleInPlaceImageRegionInteractionBegan()
+        }
+        inPlaceImageTranslationWindowController.onRegionInteractionEnded = { [weak self] rect in
+            self?.handleInPlaceImageRegionInteractionEnded(rect)
+        }
         resolvedPermissions.refreshStatus()
         Task {
             await checkLanguageAvailability(notifyUser: false)
@@ -879,6 +889,11 @@ final class AppModel: ObservableObject {
 
     func handleHotkeyTrigger() {
         guard !selectedTextReplacementCoordinator.isBusy else { return }
+        if SingleKeyMapping.modifierFlag(for: settings.singleKey) == .command,
+           inPlaceImageTranslationWindowController.hasFocusedSelection {
+            hotkeyManager.consumeCurrentGesture()
+            return
+        }
         if #available(macOS 15.0, *) {
             ensureTranslationService()
         }
@@ -1269,6 +1284,7 @@ final class AppModel: ObservableObject {
     
     private var isTrackingOverlayMenu: Bool {
         overlayWindowController.isTrackingMenu
+            || inPlaceImageTranslationWindowController.isTrackingMenu
             || (paragraphWordContent != nil && paragraphWordWindowController.isTrackingMenu)
     }
 
@@ -3406,8 +3422,8 @@ final class AppModel: ObservableObject {
                 return
             }
             switch result {
-            case .image(let data):
-                applyInPlaceImageTranslationState(.ready(data), lookupID: lookupID)
+            case .image(let image):
+                applyInPlaceImageTranslationState(.rendered(image.data, text: image.text), lookupID: lookupID)
             case .unchanged:
                 showImageTranslationError(L("No translatable text found."))
             case .changedValue:
@@ -3479,7 +3495,7 @@ final class AppModel: ObservableObject {
             }
 
             applyInPlaceImageTranslationState(
-                .ready(translatedImageData),
+                .rendered(translatedImageData, text: ImageTranslationText(result.translatedText)),
                 lookupID: lookupID
             )
         } catch {
@@ -4504,7 +4520,70 @@ final class AppModel: ObservableObject {
         showInPlaceImageTranslation(state: state, rect: content.sourceRect)
     }
 
+    private func handleInPlaceImageRegionInteractionBegan() {
+        isParagraphRegionInteractionActive = true
+        cancelPendingParagraphPresentation()
+        if case .paragraphResult(let content) = overlayState, content.pendingImage != nil {
+            overlayWindowController.hideWindowOnly()
+        }
+        syncOverlayDismissalMonitoring()
+    }
+
+    private func handleInPlaceImageRegionInteractionEnded(_ committedRect: CGRect?) {
+        isParagraphRegionInteractionActive = false
+        if let committedRect, retranslateInPlaceImageRegion(committedRect) {
+            return
+        }
+        if case .paragraphResult(let content) = overlayState, content.pendingImage != nil,
+           !overlayWindowController.isVisible {
+            presentParagraphWindow()
+        }
+        syncOverlayDismissalMonitoring()
+    }
+
+    @discardableResult
+    func retranslateInPlaceImageRegion(_ rect: CGRect) -> Bool {
+        guard rect.width > 0, rect.height > 0, !selectedTextReplacementCoordinator.isBusy else { return false }
+        isParagraphRegionInteractionActive = false
+        activeLookupMode = .ocrSentence
+        cancelActiveLookupWork()
+        overlayWindowController.hideWindowOnly()
+
+        guard usesImageSentenceTranslation else {
+            showInPlaceImageTranslation(state: .failed(L("Settings changed. Select the area again.")), rect: rect)
+            return true
+        }
+        guard permissions.status.screenRecording else {
+            showInPlaceImageTranslation(state: .failed(L("Enable Screen Recording")), rect: rect)
+            return true
+        }
+
+        let lookupID = UUID()
+        activeLookupID = lookupID
+        setParagraphSourceRegion(rect, selectionMode: .manualRegion)
+        if settings.debugShowOcrRegion {
+            debugOverlayWindowController.show(at: rect)
+        }
+        setOverlayAnchor(CGPoint(x: rect.midX, y: rect.minY))
+        if overlayState != .idle {
+            overlayState = .idle
+        }
+        showInPlaceImageTranslation(state: .loading, rect: rect)
+        lookupTask = Task { [weak self] in
+            await self?.performManualParagraphRegionLookup(
+                rect: rect,
+                lookupID: lookupID,
+                imageLookup: true,
+                contextWord: nil
+            )
+        }
+        return true
+    }
+
     private func hideInPlaceImageTranslation() {
+        if inPlaceImageTranslationWindowController.isDraggingRegion {
+            isParagraphRegionInteractionActive = false
+        }
         activeInPlaceImageTranslationContent = nil
         inPlaceImageTranslationWindowController.hide()
     }
@@ -4941,7 +5020,12 @@ final class AppModel: ObservableObject {
 
     @discardableResult
     func handleOverlayEscapeKey(_ event: NSEvent) -> Bool {
-        guard !isParagraphRegionInteractionActive, !isTrackingOverlayMenu else { return false }
+        guard !isTrackingOverlayMenu else { return false }
+        if OverlayEscapeDismissalPolicy.isEscapeKey(event.keyCode),
+           inPlaceImageTranslationWindowController.cancelActiveRegionInteraction() {
+            return true
+        }
+        guard !isParagraphRegionInteractionActive else { return false }
         guard OverlayEscapeDismissalPolicy.shouldDismiss(
             keyCode: event.keyCode,
             isParagraphOverlayPresented: isSentenceTranslationPresented,
@@ -5019,6 +5103,7 @@ final class AppModel: ObservableObject {
                 visibleSourceHighlightFrame,
                 activeParagraphRect,
                 inPlaceImageTranslationWindowController.visibleFrame,
+                inPlaceImageTranslationWindowController.interactiveFrame,
             ]
         )
 
