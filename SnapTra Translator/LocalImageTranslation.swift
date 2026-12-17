@@ -293,6 +293,141 @@ struct LocalImageTranslation: Equatable {
         return text.wholeMatch(of: #/(?i)(?:https?://|www\.|--|/|~/)\S+|[⌘⌥⇧⌃]+\S+|[\p{Nd}.,]+\s*(?:[kmgt]?i?b|px|hz|ms|kg|km|cm|mm)/#) == nil
     }
 
+    private static let cjkNumericDate = #/(\p{Nd}+)\s*月\s*(\p{Nd}+)\s*[日号]/#
+    private static let koreanNumericDate = #/(\p{Nd}+)\s*월\s*(\p{Nd}+)\s*일/#
+    private static let chineseNumeralDate = #/([一二三四五六七八九十]{1,3})\s*月\s*([一二三四五六七八九十]{1,3})\s*[日号]/#
+    private static let cjkNumericMonthYear = #/(\p{Nd}+)\s*[年년]\s*(\p{Nd}+)\s*[月월]/#
+    private static let chineseNumeralMonthYear = #/(\p{Nd}+)\s*年\s*([一二三四五六七八九十]{1,3})\s*月/#
+    private static let englishMonthDay = #/(?i)\b(January|February|March|April|May|June|July|August|September|October|November|December|Sept|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\.?\s+(\p{Nd}+)(?:st|nd|rd|th)?(?![\p{L}\p{N}])/#
+    private static let englishDayMonth = #/(?i)\b(\p{Nd}+)(?:st|nd|rd|th)?\s+(?:of\s+)?(January|February|March|April|May|June|July|August|September|October|November|December|Sept|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\.?(?![\p{L}\p{N}])/#
+    private static let englishMonthYear = #/(?i)\b(January|February|March|April|May|June|July|August|September|October|November|December|Sept|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\.?\s+(\p{Nd}+)(?![\p{L}\p{N}])/#
+
+    private static func protectedDateMatches(
+        in text: String
+    ) -> [(range: Range<String.Index>, value: String)] {
+        var accepted: [(range: Range<String.Index>, value: String)] = []
+        func accepts(_ range: Range<String.Index>) -> Bool {
+            !accepted.contains {
+                $0.range.lowerBound < range.upperBound && range.lowerBound < $0.range.upperBound
+            }
+        }
+        func add<Output>(_ regex: Regex<Output>, _ transform: (Regex<Output>.Match) -> String?) {
+            for match in text.matches(of: regex) {
+                guard accepts(match.range), let value = transform(match) else { continue }
+                accepted.append((match.range, value))
+            }
+        }
+        add(cjkNumericDate) { match in
+            guard let month = decimalNumber(match.1), let day = decimalNumber(match.2) else { return nil }
+            return canonicalDate(month: month, day: day)
+        }
+        add(koreanNumericDate) { match in
+            guard let month = decimalNumber(match.1), let day = decimalNumber(match.2) else { return nil }
+            return canonicalDate(month: month, day: day)
+        }
+        add(chineseNumeralDate) { match in
+            guard let month = chineseNumber(match.1), let day = chineseNumber(match.2) else { return nil }
+            return canonicalDate(month: month, day: day)
+        }
+        add(cjkNumericMonthYear) { match in
+            guard let year = decimalYear(match.1), let month = decimalNumber(match.2) else { return nil }
+            return canonicalMonthYear(month: month, year: year)
+        }
+        add(chineseNumeralMonthYear) { match in
+            guard let year = decimalYear(match.1), let month = chineseNumber(match.2) else { return nil }
+            return canonicalMonthYear(month: month, year: year)
+        }
+        add(englishMonthDay) { match in
+            guard match.1.first?.isUppercase == true,
+                  let month = englishMonth(match.1), let day = decimalNumber(match.2) else { return nil }
+            return canonicalDate(month: month, day: day)
+        }
+        add(englishDayMonth) { match in
+            guard match.2.first?.isUppercase == true,
+                  let day = decimalNumber(match.1), let month = englishMonth(match.2) else { return nil }
+            return canonicalDate(month: month, day: day)
+        }
+        add(englishMonthYear) { match in
+            guard match.1.first?.isUppercase == true,
+                  let month = englishMonth(match.1), let year = decimalYear(match.2) else { return nil }
+            return canonicalMonthYear(month: month, year: year)
+        }
+        return accepted.sorted { $0.range.lowerBound < $1.range.lowerBound }
+    }
+
+    private static func canonicalDate(month: Int, day: Int) -> String? {
+        guard (1...12).contains(month), (1...31).contains(day) else { return nil }
+        return "date(\(month),\(day))"
+    }
+
+    private static func canonicalMonthYear(month: Int, year: Int) -> String? {
+        guard (1...12).contains(month) else { return nil }
+        return "monthYear(\(month),\(year))"
+    }
+
+    private static func decimalNumber(_ text: Substring) -> Int? {
+        Int(text.folding(options: .widthInsensitive, locale: nil))
+    }
+
+    private static func decimalYear(_ text: Substring) -> Int? {
+        guard text.count == 4, let year = decimalNumber(text) else { return nil }
+        return year
+    }
+
+    private static func chineseNumber(_ text: Substring) -> Int? {
+        let digits: [Character: Int] = [
+            "一": 1,
+            "二": 2,
+            "三": 3,
+            "四": 4,
+            "五": 5,
+            "六": 6,
+            "七": 7,
+            "八": 8,
+            "九": 9,
+        ]
+        if text == "十" { return 10 }
+        if text.count == 1, let character = text.first { return digits[character] }
+        guard let ten = text.firstIndex(of: "十") else { return nil }
+        let tensText = text[..<ten]
+        let onesText = text[text.index(after: ten)...]
+        let tens: Int
+        if tensText.isEmpty {
+            tens = 1
+        } else if tensText.count == 1, let character = tensText.first, let value = digits[character] {
+            tens = value
+        } else {
+            return nil
+        }
+        let ones: Int
+        if onesText.isEmpty {
+            ones = 0
+        } else if onesText.count == 1, let character = onesText.first, let value = digits[character] {
+            ones = value
+        } else {
+            return nil
+        }
+        return tens * 10 + ones
+    }
+
+    private static func englishMonth(_ text: Substring) -> Int? {
+        switch text.lowercased().prefix(3) {
+        case "jan": return 1
+        case "feb": return 2
+        case "mar": return 3
+        case "apr": return 4
+        case "may": return 5
+        case "jun": return 6
+        case "jul": return 7
+        case "aug": return 8
+        case "sep": return 9
+        case "oct": return 10
+        case "nov": return 11
+        case "dec": return 12
+        default: return nil
+        }
+    }
+
     private static func protectedValues(_ text: String) -> [String] {
         // Swift's \d also matches Han numerals such as 一 in 另一个. Only compare decimal digits.
         let number = #/(?i)[+＋−\-－$€£¥]?\p{Nd}+(?:[.,:．：]\p{Nd}+)*(?:\s*(?:[%％]|[kmgt]?i?b|px|hz|ms|kg|km|cm|mm)(?![a-z]))?/#
@@ -303,14 +438,32 @@ struct LocalImageTranslation: Equatable {
             #/(?i)[⌘⌥⇧⌃]+[a-z0-9]/#
             number
         }
-        return text.matches(of: pattern).map {
-            let token = String($0.output)
+        let nonNumericRanges = text.matches(of: pattern).compactMap { match -> Range<String.Index>? in
+            String(match.output).wholeMatch(of: number) == nil ? match.range : nil
+        }
+        let protectedDates = protectedDateMatches(in: text).filter { date in
+            !nonNumericRanges.contains {
+                $0.lowerBound < date.range.upperBound && date.range.lowerBound < $0.upperBound
+            }
+        }
+        var masked = ""
+        var cursor = text.startIndex
+        for date in protectedDates {
+            masked += text[cursor..<date.range.lowerBound]
+            masked += " "
+            cursor = date.range.upperBound
+        }
+        masked += text[cursor...]
+        var values = masked.matches(of: pattern).map { match in
+            let token = String(match.output)
             guard token.wholeMatch(of: number) != nil else {
                 return token.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:)"))
             }
             return token.folding(options: .widthInsensitive, locale: nil)
                 .replacingOccurrences(of: "−", with: "-").filter { !$0.isWhitespace }
-        }.sorted()
+        }
+        values.append(contentsOf: protectedDates.map(\.value))
+        return values.sorted()
     }
 
     enum Result {

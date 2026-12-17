@@ -1712,6 +1712,95 @@ extension SentenceReadingCardTests {
         }
     }
 
+    func testImageTranslationAcceptsLocalizedDatesInQuotedPost() async throws {
+        let region = try XCTUnwrap(ImageTranslationRegion(image: imageFixture(), captureRect: .zero))
+        let sentence = "On January 1, Elon Musk said, “2026 will be a banger”"
+        let plan = LocalImageTranslation(region: region, lines: [
+            .init(text: "X Freeze", boundingBox: CGRect(x: 0.06, y: 0.78, width: 0.19, height: 0.12)),
+            .init(text: "@XFreeze • 15h", boundingBox: CGRect(x: 0.3, y: 0.78, width: 0.3, height: 0.12)),
+            .init(text: sentence, boundingBox: CGRect(x: 0.01, y: 0.48, width: 0.92, height: 0.18)),
+        ])
+        XCTAssertEqual(plan.texts, [sentence])
+        for translation in [
+            "1月1日，埃隆·马斯克说：“2026年将是精彩绝伦的一年。”",
+            "1 月 1 日，埃隆·马斯克说：“2026 年将是精彩绝伦的一年。”",
+            "一月一日，埃隆·马斯克说：“2026年将是精彩绝伦的一年。”",
+        ] {
+            guard case .text(let text) = try await plan.applying([translation]) else {
+                return XCTFail("Rejected a localized date: \(translation)")
+            }
+            XCTAssertEqual(text, translation)
+        }
+        for translation in [
+            "1月2日，埃隆·马斯克说：“2026年将是精彩绝伦的一年。”",
+            "2月1日，埃隆·马斯克说：“2026年将是精彩绝伦的一年。”",
+            "1月1日，埃隆·马斯克说：“2027年将是精彩绝伦的一年。”",
+            "一月二日，埃隆·马斯克说：“2026年将是精彩绝伦的一年。”",
+            "1月1日，埃隆·马斯克说：“2026年将是精彩绝伦的一年，2026年。”",
+        ] {
+            guard case .changedValue = try await plan.applying([translation]) else {
+                return XCTFail("Accepted a changed or duplicated date value: \(translation)")
+            }
+        }
+    }
+
+    func testImageTranslationNormalizesMonthYearAndOtherDateForms() async throws {
+        let region = try XCTUnwrap(ImageTranslationRegion(image: imageFixture(), captureRect: .zero))
+        func verify(
+            original: String,
+            accepted: [String],
+            rejected: [String]
+        ) async throws {
+            let plan = LocalImageTranslation(region: region, lines: [
+                .init(text: original, boundingBox: CGRect(x: 0.05, y: 0.5, width: 0.9, height: 0.15)),
+            ])
+            XCTAssertEqual(plan.texts, [original])
+            for translation in accepted {
+                guard case .text = try await plan.applying([translation]) else {
+                    return XCTFail("Rejected date translation '\(translation)' for '\(original)'")
+                }
+            }
+            for translation in rejected {
+                guard case .changedValue = try await plan.applying([translation]) else {
+                    return XCTFail("Accepted changed date '\(translation)' for '\(original)'")
+                }
+            }
+        }
+
+        try await verify(
+            original: "On December 31st, 2026, the deadline is 18:00.",
+            accepted: [
+                "截止时间是 18:00，日期为 2026年12月31日。",
+                "截止时间是 18:00，日期为 2026年十二月三十一日。",
+            ],
+            rejected: [
+                "截止时间是 18:00，日期为 2026年12月30日。",
+                "截止时间是 18:00，日期为 2027年12月31日。",
+            ]
+        )
+        try await verify(
+            original: "The deadline is 31 December 2026.",
+            accepted: ["截止日期是 2026年12月31日。"],
+            rejected: ["截止日期是 2026年12月30日。"]
+        )
+        try await verify(
+            original: "The report for Jan. 2026 is ready.",
+            accepted: [
+                "2026年1月的报告已准备好。",
+                "2026年一月的报告已准备好。",
+            ],
+            rejected: [
+                "2026年2月的报告已准备好。",
+                "2027年1月的报告已准备好。",
+            ]
+        )
+        try await verify(
+            original: "On January 1,2026, the report is ready.",
+            accepted: ["2026年1月1日，报告已准备好。"],
+            rejected: ["2027年1月1日，报告已准备好。"]
+        )
+    }
+
     func testImageNumberInSameColumnStillSeparatesParagraphs() throws {
         let region = try XCTUnwrap(ImageTranslationRegion(image: imageFixture(), captureRect: .zero))
         let plan = LocalImageTranslation(region: region, lines: [
