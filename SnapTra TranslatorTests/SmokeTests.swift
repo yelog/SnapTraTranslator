@@ -36,6 +36,196 @@ final class SentenceTranslationServiceStreamingTests: XCTestCase {
         super.tearDown()
     }
 
+    func testImageBlocksUseOneTextOnlyRequestAndRestoreSourceOrder() async throws {
+        LLMProviderCredentialStore.setTestAPIKeyOverride("test-model-key", for: .omlx)
+        let input = ["Download \"settings\"\nfor offline use", "Available space: 86 GB"]
+        var requests = 0
+        MockLLMURLProtocol.requestHandler = { request in
+            requests += 1
+            XCTAssertEqual(request.url?.absoluteString, "http://127.0.0.1:8000/v1/chat/completions")
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-model-key")
+            let body = try request.jsonBody()
+            XCTAssertEqual(body["model"] as? String, "Hy-MT3-1.8B")
+            XCTAssertEqual(body["stream"] as? Bool, false)
+            let messages = try XCTUnwrap(body["messages"] as? [[String: String]])
+            XCTAssertEqual(messages.map { $0["role"] }, ["user"])
+            let prompt = try XCTUnwrap(messages.first?["content"])
+            XCTAssertTrue(prompt.contains("zh-Hans"))
+            let json = try XCTUnwrap(prompt.components(separatedBy: "\n\n").last)
+            let blocks = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
+            XCTAssertEqual(blocks.compactMap { $0["text"] as? String }, input)
+            XCTAssertEqual(blocks.compactMap { $0["id"] as? Int }, [0, 1])
+            return try request.mockResponse(
+                #"{"choices":[{"message":{"content":"[{\"id\":1,\"text\":\"可用空间：86 GB\"},{\"id\":0,\"text\":\" 下载设置 \"}]"}}]}"#
+            )
+        }
+
+        let service = SentenceTranslationService(session: .mockLLM)
+        let result = try await service.translateImageBlocks(
+            input,
+            service: .init(provider: .omlx, configuration: .init(
+                provider: .omlx, model: "Hy-MT3-1.8B", baseURL: "http://127.0.0.1:8000/v1/"
+            )),
+            sourceLanguage: "en",
+            targetLanguage: "zh-Hans"
+        )
+        XCTAssertEqual(result, ["下载设置", "可用空间：86 GB"])
+        XCTAssertEqual(requests, 1)
+    }
+
+    func testImageBlocksRejectIncompleteDuplicateOrInvalidTranslationsWithoutRetry() async throws {
+        let service = SentenceTranslationService(session: .mockLLM)
+        let invalidResponses = [
+            #"[{"text":"打开"},{"text":"关闭"}]"#,
+            #"[{"id":0,"text":"打开"}]"#,
+            #"[{"id":0,"text":"打开"},{"id":0,"text":"关闭"}]"#,
+            #"[{"id":0,"text":"打开"},{"id":2,"text":"关闭"}]"#,
+            #"[{"id":0,"text":"打开"},{"id":1,"text":" "}]"#,
+        ]
+        var requests = 0
+        for content in invalidResponses {
+            MockLLMURLProtocol.requestHandler = { request in
+                requests += 1
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer ollama")
+                let body = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": content]]]])
+                return try request.mockResponse(String(decoding: body, as: UTF8.self))
+            }
+            do {
+                _ = try await service.translateImageBlocks(
+                    ["Open", "Close"], service: .init(provider: .ollama, configuration: .init(provider: .ollama)),
+                    sourceLanguage: "en", targetLanguage: "zh-Hans"
+                )
+                XCTFail("An invalid mapping could put text over the wrong region")
+            } catch SentenceTranslationError.invalidResponse {}
+        }
+        XCTAssertEqual(requests, invalidResponses.count)
+    }
+
+    func testImageBatchUsesSelectedModelAndProtocol() async throws {
+        let service = SentenceTranslationService(session: .mockLLM)
+        let output = #"[{"id":1,"text":"关闭"},{"id":0,"text":"打开"}]"#
+        for provider in SentenceTranslationSource.SourceType.llmProviderTypes {
+            LLMProviderCredentialStore.setTestAPIKeyOverride("test-key", for: provider)
+            let configuration = LLMProviderConfiguration(provider: provider, model: "test-model", baseURL: "https://gateway.example/v1")
+            var requests = 0
+            MockLLMURLProtocol.requestHandler = { request in
+                requests += 1
+                XCTAssertEqual(request.url?.host, "gateway.example")
+                let body = try request.jsonBody()
+                let response: [String: Any]
+                switch provider {
+                case .anthropic:
+                    XCTAssertEqual(request.url?.path, "/v1/messages")
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "x-api-key"), "test-key")
+                    XCTAssertEqual(body["model"] as? String, "test-model")
+                    response = ["content": [["type": "text", "text": output]]]
+                case .gemini:
+                    XCTAssertEqual(request.url?.path, "/v1/models/test-model:generateContent")
+                    XCTAssertNotNil(body["contents"])
+                    response = ["candidates": [["content": ["parts": [["text": output]]]]]]
+                default:
+                    XCTAssertEqual(request.url?.path, "/v1/chat/completions")
+                    XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-key")
+                    XCTAssertEqual(body["model"] as? String, "test-model")
+                    response = ["choices": [["message": ["content": output]]]]
+                }
+                return try request.mockResponse(String(decoding: JSONSerialization.data(withJSONObject: response), as: UTF8.self))
+            }
+            let translations = try await service.translateImageBlocks(
+                ["Open", "Close"], service: .init(provider: provider, configuration: configuration),
+                sourceLanguage: "en", targetLanguage: "zh-Hans"
+            )
+            XCTAssertEqual(translations, ["打开", "关闭"])
+            XCTAssertEqual(requests, 1)
+        }
+    }
+
+    func testPlainTextBatchUsesSameGatewayForIndividualBlocks() async throws {
+        let configuration = LLMProviderConfiguration(provider: .magpie, model: "test-route")
+        var requests = 0
+        MockLLMURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.url?.absoluteString, configuration.baseURL + "/chat/completions")
+            let body = try request.jsonBody()
+            XCTAssertEqual(body["model"] as? String, configuration.model)
+            let messages = try XCTUnwrap(body["messages"] as? [[String: String]])
+            requests += 1
+            if requests == 1 {
+                return try request.mockResponse(#"{"choices":[{"message":{"content":"打开\n关闭"}}]}"#)
+            }
+            let open = requests == 2
+            XCTAssertTrue(messages.last?["content"]?.contains(open ? "Open" : "Close") == true)
+            return try request.mockResponse(open
+                ? #"{"choices":[{"message":{"content":"打开"}}]}"#
+                : #"{"choices":[{"message":{"content":"关闭"}}]}"#)
+        }
+        let translations = try await SentenceTranslationService(session: .mockLLM).translateImageBlocks(
+            ["Open", "Close"], service: .init(provider: .magpie, configuration: configuration),
+            sourceLanguage: "en", targetLanguage: "zh-Hans"
+        )
+        XCTAssertEqual(translations, ["打开", "关闭"])
+        XCTAssertEqual(requests, 3)
+    }
+
+    func testWebImageBlocksCheckPermissionBetweenRequests() async throws {
+        var queries: [String] = []
+        MockLLMURLProtocol.requestHandler = { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.host, "translate.google.com")
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            let query = try XCTUnwrap(items?.first { $0.name == "q" }?.value)
+            queries.append(query)
+            return try request.mockResponse(#"{"sentences":[{"trans":"打开"}]}"#)
+        }
+        do {
+            _ = try await SentenceTranslationService(session: .mockLLM).translateImageBlocks(
+                ["Open", "Close"], service: .init(provider: .google, configuration: nil),
+                sourceLanguage: "en", targetLanguage: "zh-Hans", canSend: { queries.isEmpty }
+            )
+            XCTFail("Sending should stop when the service becomes unavailable")
+        } catch is CancellationError {}
+        XCTAssertEqual(queries, ["Open"])
+    }
+
+    func testImageBlocksRejectMismatchedProvidersBeforeSendingText() async throws {
+        MockLLMURLProtocol.requestHandler = { _ in
+            XCTFail("OCR text must only go to an explicitly selected supported engine")
+            throw MockLLMURLProtocol.Error.unexpectedURL
+        }
+        let service = SentenceTranslationService(session: .mockLLM)
+        do {
+            _ = try await service.translateImageBlocks(
+                ["Open"], service: .init(provider: .omlx, configuration: .init(provider: .magpie, model: "test-model")),
+                sourceLanguage: "en", targetLanguage: "zh-Hans"
+            )
+            XCTFail("Expected an invalid provider error")
+        } catch SentenceTranslationError.invalidRequest {}
+    }
+
+    func testImageBlocksValidateEndpointBeforeSendingText() async throws {
+        MockLLMURLProtocol.requestHandler = { _ in
+            XCTFail("An invalid destination must not receive OCR text")
+            throw MockLLMURLProtocol.Error.unexpectedURL
+        }
+        let service = SentenceTranslationService(session: .mockLLM)
+        for url in [
+            "file:///tmp/model", "https:///v1", "http://reader@localhost:11434/v1",
+            "https://localhost/v1?debug=true", "https://localhost/v1#info",
+        ] {
+            let configuration = LLMProviderConfiguration(provider: .ollama, baseURL: url)
+            XCTAssertFalse(configuration.isValidImageTranslationEndpoint)
+            do {
+                _ = try await service.translateImageBlocks(
+                    ["Open"], service: .init(provider: .ollama, configuration: configuration),
+                    sourceLanguage: "en", targetLanguage: "zh-Hans"
+                )
+                XCTFail("Expected an invalid endpoint error")
+            } catch SentenceTranslationError.missingConfiguration(_, let field) {
+                XCTAssertEqual(field, "Base URL")
+            }
+        }
+    }
+
     func testOpenAICompatibleCatalogsUseConfiguredRoutesAndCredentials() async throws {
         let cases: [(LLMProviderConfiguration, String, String?)] = [
             (.init(provider: .openAI, model: ""), "https://api.openai.com/v1/models", "Bearer test-openai"),
@@ -818,6 +1008,28 @@ final class ImageTranslationServiceTests: XCTestCase {
         ImageTranslationCredentialStore.clearTestSecretOverrides()
         MockLLMURLProtocol.requestHandler = nil
         super.tearDown()
+    }
+
+    func testLocalOrMismatchedImageProvidersCannotUploadScreenshots() async throws {
+        configureTemporaryBaiduSecret()
+        MockLLMURLProtocol.requestHandler = { _ in
+            XCTFail("A local or mismatched request must never reach the network")
+            throw MockLLMURLProtocol.Error.unexpectedURL
+        }
+        let service = ImageTranslationService(session: .mockLLM)
+        let pairs: [(ImageTranslationProvider, ImageTranslationProvider)] = [
+            (.local, .local), (.baidu, .local), (.local, .baidu),
+        ]
+        for (provider, configuredProvider) in pairs {
+            do {
+                _ = try await service.translate(
+                    imageData: Data([1]), provider: provider,
+                    sourceLanguage: "en", targetLanguage: "zh-Hans",
+                    configuration: .init(provider: configuredProvider, appID: "test-appid")
+                )
+                XCTFail("Expected to reject the image upload")
+            } catch SentenceTranslationError.invalidRequest {}
+        }
     }
 
     func testBaiduImageTranslationUsesStoredAccessTokenForV2Request() async throws {

@@ -67,6 +67,27 @@ final class OCRService {
         return OCRService.groupParagraphs(from: lines)
     }
 
+    /// Use Vision's word locations before discarding the candidates. Only the
+    /// local image renderer needs to distinguish a label from an adjacent link.
+    @concurrent
+    func recognizeImageTranslationLines(in image: CGImage, language: String) async throws -> [RecognizedTextLine] {
+        let observations = try await recognitionExecutor.recognize(in: image, language: language)
+        var lines: [RecognizedTextLine] = []
+        for observation in observations {
+            try Task.checkCancellation()
+            guard let candidate = observation.topCandidates(1).first else { continue }
+            let raw = candidate.string
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let line = RecognizedTextLine(text: text, boundingBox: observation.boundingBox)
+            let split = ImageTranslationLabels.split(raw, in: observation.boundingBox, image: image) {
+                Self.preciseBoundingBox(for: $0, in: candidate)
+            }
+            lines.append(contentsOf: split ?? [line])
+        }
+        return lines
+    }
+
     /// Returns both grouped English paragraphs and raw text lines for language detection
     func recognizeParagraphsWithRawLines(in image: CGImage, language: String) async throws -> (
         paragraphs: [RecognizedParagraph],

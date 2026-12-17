@@ -55,6 +55,7 @@ final class SettingsStoreMigrationTests: XCTestCase {
         AppSettingKey.sentenceTranslationPresentationMode,
         AppSettingKey.imageTranslationSource,
         AppSettingKey.imageTranslationSourceEnabled,
+        AppSettingKey.localImageTranslationEngine,
         AppSettingKey.autoCheckUpdates,
         AppSettingKey.updateChannel,
         AppSettingKey.debugShowChannelSelector,
@@ -603,10 +604,127 @@ final class SettingsStoreMigrationTests: XCTestCase {
 
         XCTAssertEqual(settings.imageTranslationSource.provider, .baidu)
         XCTAssertFalse(settings.imageTranslationSource.isEnabled)
+        XCTAssertEqual(settings.localImageTranslationEngine, .native)
         XCTAssertEqual(
             defaults.string(forKey: AppSettingKey.imageTranslationSource),
             ImageTranslationProvider.baidu.rawValue
         )
+    }
+
+    func testLocalImageEnginePersistsWithoutReplacingBaiduSettings() throws {
+        let defaults = makeDefaults()
+        let settings = SettingsStore(defaults: defaults, loginItemStatus: false)
+        settings.updateImageTranslationProviderConfiguration(
+            for: .baidu, appID: "existing", endpoint: "https://proxy.example/picture"
+        )
+        let original = settings.imageTranslationProviderConfiguration(for: .baidu)
+        settings.updateImageTranslationSource(provider: .local, isEnabled: true)
+        settings.localImageTranslationEngine = .omlx
+
+        let data = try XCTUnwrap(defaults.data(forKey: "imageTranslationProviderConfigurations"))
+        let saved = try JSONDecoder().decode([ImageTranslationProviderConfiguration].self, from: data)
+        XCTAssertEqual(saved, [original])
+
+        let reloaded = SettingsStore(defaults: defaults, loginItemStatus: false)
+        XCTAssertEqual(reloaded.imageTranslationSource, ImageTranslationSource(provider: .local, isEnabled: true))
+        XCTAssertEqual(reloaded.localImageTranslationEngine, .omlx)
+        XCTAssertEqual(reloaded.imageTranslationProviderConfiguration(for: .baidu), original)
+    }
+
+    func testLocalImageSelectionSharesServiceOrderButIgnoresSentenceRequestMode() {
+        let defaults = makeDefaults()
+        let settings = SettingsStore(defaults: defaults, loginItemStatus: false)
+        settings.sentenceTranslationSources = [
+            .init(id: UUID(), type: .bing, isEnabled: true),
+            .init(id: UUID(), type: .omlx, isEnabled: false),
+            .init(id: UUID(), type: .magpie, isEnabled: true),
+            .init(id: UUID(), type: .youdao, isEnabled: true),
+        ]
+        settings.updateLLMProviderConfiguration(for: .magpie, model: "omlx/Hy-MT3", baseURL: "http://127.0.0.1:3425/v1")
+        settings.localImageTranslationEngine = .magpie
+        for parallel in [false, true] {
+            settings.requestsSentenceTranslationsInParallel = parallel
+            XCTAssertEqual(settings.availableLocalImageEngines, [.bing, .magpie, .youdao])
+            XCTAssertEqual(settings.initialSentenceTranslationSources.map(\.type), parallel ? [.bing, .magpie, .youdao] : [.bing])
+            XCTAssertEqual(settings.localImageTextService?.provider, .magpie)
+            XCTAssertEqual(settings.localImageTextService?.configuration?.model, "omlx/Hy-MT3")
+        }
+
+        settings.sentenceTranslationSources.swapAt(0, 3)
+        XCTAssertEqual(settings.availableLocalImageEngines, [.youdao, .magpie, .bing])
+        settings.sentenceTranslationSources[2].isEnabled = false
+        XCTAssertEqual(settings.availableLocalImageEngines, [.youdao, .bing])
+        XCTAssertNil(settings.localImageTextService)
+
+        let restored = SettingsStore(defaults: defaults, loginItemStatus: false)
+        XCTAssertEqual(restored.localImageTranslationEngine, .magpie)
+        XCTAssertNil(restored.localImageTextService)
+        restored.sentenceTranslationSources[2].isEnabled = true
+        XCTAssertEqual(restored.localImageTextService?.configuration, restored.llmProviderConfiguration(for: .magpie))
+        restored.updateLLMProviderConfiguration(for: .magpie, model: "group", baseURL: "https://gateway.example/v1")
+        XCTAssertEqual(restored.localImageTextService?.configuration?.model, "group")
+        XCTAssertEqual(restored.localImageTextService?.configuration?.baseURL, "https://gateway.example/v1")
+    }
+
+    func testLocalImageWebServicesAndAppleRequireExplicitEnablement() {
+        let settings = SettingsStore(defaults: makeDefaults(), loginItemStatus: false)
+        for engine in [SentenceTranslationSource.SourceType.google, .bing, .youdao] {
+            settings.sentenceTranslationSources = [.init(id: UUID(), type: engine, isEnabled: true)]
+            settings.localImageTranslationEngine = engine
+            XCTAssertEqual(settings.localImageTextService?.provider, engine)
+            XCTAssertNil(settings.localImageTextService?.configuration)
+            settings.localQueriesOnly = true
+            XCTAssertTrue(settings.availableLocalImageEngines.isEmpty)
+            XCTAssertNil(settings.localImageTextService)
+            settings.localQueriesOnly = false
+        }
+
+        settings.localQueriesOnly = true
+        settings.sentenceTranslationSources.append(.init(id: UUID(), type: .native, isEnabled: true))
+        XCTAssertNil(settings.localImageTextService)
+        settings.localImageTranslationEngine = .native
+        if #available(macOS 15.0, *) {
+            XCTAssertEqual(settings.availableLocalImageEngines, [.native])
+            XCTAssertEqual(settings.localImageTextService?.provider, .native)
+            XCTAssertNil(settings.localImageTextService?.configuration)
+        } else {
+            XCTAssertTrue(settings.availableLocalImageEngines.isEmpty)
+            XCTAssertNil(settings.localImageTextService)
+        }
+        settings.sentenceTranslationSources[1].isEnabled = false
+        XCTAssertTrue(settings.availableLocalImageEngines.isEmpty)
+        XCTAssertNil(settings.localImageTextService)
+    }
+
+    func testLocalImageEngineOnlyUsesEnabledModelsAndRespectsOnDeviceMode() throws {
+        let settings = SettingsStore(defaults: makeDefaults(), loginItemStatus: false)
+        settings.updateImageTranslationSource(provider: .local, isEnabled: true)
+        for engine in SentenceTranslationSource.SourceType.llmProviderTypes {
+            let index = try XCTUnwrap(settings.sentenceTranslationSources.firstIndex { $0.type == engine })
+            settings.localImageTranslationEngine = engine
+            XCTAssertNil(settings.localImageTextService)
+            settings.sentenceTranslationSources[index].isEnabled = true
+            settings.updateLLMProviderConfiguration(for: engine, model: " ", baseURL: "https://gateway.example/v1")
+            XCTAssertNil(settings.localImageTextService)
+            settings.updateLLMProviderConfiguration(for: engine, model: "Hy-MT3", baseURL: "file:///tmp/model")
+            XCTAssertNil(settings.localImageTextService)
+            settings.updateLLMProviderConfiguration(for: engine, model: "Hy-MT3", baseURL: "https://gateway.example/v1")
+            XCTAssertEqual(settings.localImageTextService?.configuration, settings.llmProviderConfiguration(for: engine))
+            settings.localQueriesOnly = true
+            XCTAssertNil(settings.localImageTextService)
+            XCTAssertEqual(settings.localImageTranslationEngine, engine)
+            settings.localQueriesOnly = false
+            settings.sentenceTranslationSources[index].isEnabled = false
+            XCTAssertNil(settings.localImageTextService)
+        }
+    }
+
+    func testUnknownLocalImageEngineFallsBackToApple() {
+        let defaults = makeDefaults()
+        defaults.set("removed-engine", forKey: AppSettingKey.localImageTranslationEngine)
+        let settings = SettingsStore(defaults: defaults, loginItemStatus: false)
+        XCTAssertEqual(settings.localImageTranslationEngine, .native)
+        XCTAssertEqual(defaults.string(forKey: AppSettingKey.localImageTranslationEngine), "native")
     }
 
     func testDefaultImageTranslationProviderConfigurations() {

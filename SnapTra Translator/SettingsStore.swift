@@ -83,6 +83,7 @@ struct LLMProviderConfiguration: Identifiable, Codable, Equatable {
 
 enum ImageTranslationProvider: String, CaseIterable, Codable, Identifiable {
     case baidu
+    case local
 
     var id: String { rawValue }
 
@@ -90,6 +91,8 @@ enum ImageTranslationProvider: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .baidu:
             return L("Baidu")
+        case .local:
+            return L("Local image rendering")
         }
     }
 
@@ -97,6 +100,8 @@ enum ImageTranslationProvider: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .baidu:
             return L("Baidu image translation")
+        case .local:
+            return L("Recognizes text and draws the translation on this Mac.")
         }
     }
 
@@ -104,6 +109,8 @@ enum ImageTranslationProvider: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .baidu:
             return "https://fanyi-api.baidu.com/ait/api/picture/translate"
+        case .local:
+            return ""
         }
     }
 }
@@ -194,13 +201,13 @@ extension SentenceTranslationSource.SourceType {
     var displayName: String {
         switch self {
         case .native:
-            return String(localized: "Native Translation")
+            return L("Native Translation")
         case .google:
-            return String(localized: "Google Translate")
+            return L("Google Translate")
         case .bing:
-            return String(localized: "Bing Translate")
+            return L("Bing Translate")
         case .youdao:
-            return String(localized: "Youdao Translate")
+            return L("Youdao Translate")
         case .openAI:
             return "OpenAI"
         case .anthropic:
@@ -412,6 +419,34 @@ final class SettingsStore: ObservableObject {
             saveImageTranslationSource()
         }
     }
+    @Published var localImageTranslationEngine: SentenceTranslationSource.SourceType {
+        didSet {
+            defaults.set(localImageTranslationEngine.rawValue, forKey: AppSettingKey.localImageTranslationEngine)
+        }
+    }
+
+    // Share the enabled list and its order, independently of the sentence request mode.
+    var availableLocalImageEngines: [SentenceTranslationSource.SourceType] {
+        availableSentenceSources.compactMap { source in
+            guard source.isEnabled else { return nil }
+            if #unavailable(macOS 15.0), source.isNative { return nil }
+            return source.type
+        }
+    }
+
+    // Keep the user's selection across temporary restrictions. Never redirect OCR text.
+    var localImageTextService: LocalImageTextService? {
+        let engine = localImageTranslationEngine
+        guard availableLocalImageEngines.contains(engine) else { return nil }
+        guard engine.isLLMProvider else {
+            return LocalImageTextService(provider: engine, configuration: nil)
+        }
+        let configuration = llmProviderConfiguration(for: engine)
+        guard configuration.isValidImageTranslationEndpoint,
+              !configuration.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return LocalImageTextService(provider: engine, configuration: configuration)
+    }
+
     @Published var imageTranslationProviderConfigurations: [ImageTranslationProviderConfiguration] {
         didSet {
             saveImageTranslationProviderConfigurations()
@@ -576,6 +611,8 @@ final class SettingsStore: ObservableObject {
         requestsSentenceTranslationsInParallel = defaults.bool(forKey: AppSettingKey.requestsSentenceTranslationsInParallel)
         llmProviderConfigurations = Self.loadOrMigrateLLMProviderConfigurations(defaults: defaults)
         imageTranslationSource = Self.loadImageTranslationSource(defaults: defaults)
+        let savedEngine = defaults.string(forKey: AppSettingKey.localImageTranslationEngine)
+        localImageTranslationEngine = savedEngine.flatMap(SentenceTranslationSource.SourceType.init(rawValue:)) ?? .native
         imageTranslationProviderConfigurations = Self.loadOrMigrateImageTranslationProviderConfigurations(defaults: defaults)
 
         // Load TTS providers with migration from old single ttsProvider
@@ -697,6 +734,7 @@ final class SettingsStore: ObservableObject {
             forKey: AppSettingKey.sentenceTranslationPresentationMode
         )
         saveImageTranslationSource()
+        defaults.set(localImageTranslationEngine.rawValue, forKey: AppSettingKey.localImageTranslationEngine)
         defaults.set(autoCheckUpdates, forKey: AppSettingKey.autoCheckUpdates)
         defaults.set(updateChannel.rawValue, forKey: AppSettingKey.updateChannel)
         #if DEBUG
@@ -1164,7 +1202,8 @@ final class SettingsStore: ObservableObject {
         _ configurations: [ImageTranslationProviderConfiguration],
         defaults: UserDefaults
     ) {
-        if let data = try? JSONEncoder().encode(configurations) {
+        // Local rendering has no endpoint. Keep the saved array readable by Baidu-only builds.
+        if let data = try? JSONEncoder().encode(configurations.filter { $0.provider != .local }) {
             defaults.set(data, forKey: imageTranslationProviderConfigurationsKey)
         }
     }

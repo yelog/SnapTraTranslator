@@ -181,7 +181,7 @@ struct SentenceServiceRow: View {
                 // Name and description - use L() for real-time localization
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
-                        Text(localizedDisplayName)
+                        Text(source.displayName)
                             .font(.system(size: 13, weight: .medium))
 
                         // Latency indicator (for non-native sources)
@@ -383,22 +383,6 @@ struct SentenceServiceRow: View {
             return String(format: "%.0f ms", ms)
         } else {
             return String(format: "%.1f s", ms / 1000)
-        }
-    }
-
-    // Localized display name that responds to language changes
-    private var localizedDisplayName: String {
-        switch source.type {
-        case .native:
-            return L("Native Translation")
-        case .google:
-            return L("Google Translate")
-        case .bing:
-            return L("Bing Translate")
-        case .youdao:
-            return L("Youdao Translate")
-        default:
-            return source.displayName
         }
     }
 
@@ -725,9 +709,8 @@ struct ImageTranslationSettingsSection: View {
                     .foregroundStyle(.secondary)
             }
 
-            ForEach(ImageTranslationProvider.allCases) { provider in
-                ImageTranslationProviderRow(provider: provider, settings: settings)
-            }
+            ImageTranslationProviderRow(provider: .local, settings: settings)
+            ImageTranslationProviderRow(provider: .baidu, settings: settings)
         }
         .padding(.top, 4)
     }
@@ -740,6 +723,12 @@ private struct ImageTranslationProviderRow: View {
 
     private var configuration: ImageTranslationProviderConfiguration {
         settings.imageTranslationProviderConfiguration(for: provider)
+    }
+
+    private var subtitle: String {
+        if provider == .local { return provider.subtitle }
+        if settings.localQueriesOnly { return L("Paused for on-device queries") }
+        return L("Sends the previewed image to %@", configuration.destination)
     }
 
     private var isEnabled: Binding<Bool> {
@@ -771,23 +760,24 @@ private struct ImageTranslationProviderRow: View {
                         }
                     }
 
-                    Text(settings.localQueriesOnly
-                         ? L("Paused for on-device queries")
-                         : L("Sends the previewed image to %@", configuration.destination))
+                    Text(subtitle)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
 
                 Spacer()
 
-                Toggle("", isOn: isEnabled)
+                Toggle(provider.displayName, isOn: isEnabled)
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
             }
             .padding(.vertical, 8)
 
-            if isEnabled.wrappedValue {
+            if isEnabled.wrappedValue && provider == .local {
+                LocalImageEnginePicker(settings: settings)
+                    .padding(.leading, 36)
+            } else if isEnabled.wrappedValue {
                 VStack(alignment: .leading, spacing: 8) {
                     Divider()
                         .padding(.leading, 36)
@@ -873,6 +863,10 @@ private struct ImageTranslationProviderRow: View {
             Image("TTSBaidu")
                 .resizable()
                 .interpolation(.high)
+        case .local:
+            Image(systemName: "text.viewfinder")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(Color.accentColor)
         }
     }
 
@@ -894,7 +888,7 @@ private struct ImageTranslationProviderRow: View {
     }
 
     private var showsMissingCredentialsBadge: Bool {
-        isEnabled.wrappedValue
+        provider == .baidu && isEnabled.wrappedValue
             && (configuration.appID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !ImageTranslationCredentialStore.hasSecret(for: provider))
     }
@@ -912,6 +906,76 @@ private struct ImageTranslationProviderRow: View {
     }
 
     private func loadSecret() {
+        guard provider == .baidu else { return }
         secretText = ImageTranslationCredentialStore.secret(for: provider) ?? ""
+    }
+}
+
+private struct LocalImageEnginePicker: View {
+    @ObservedObject var settings: SettingsStore
+
+    private typealias Engine = SentenceTranslationSource.SourceType
+
+    var body: some View {
+        let engines = settings.availableLocalImageEngines
+        let engine = settings.localImageTranslationEngine
+        let needsSelection = !engines.contains(engine)
+        VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            Picker(L("Text translation"), selection: $settings.localImageTranslationEngine) {
+                if needsSelection {
+                    Text(L("Choose a service…"))
+                        .tag(engine)
+                        .disabled(true)
+                }
+                ForEach(engines, id: \.self) { type in
+                    Text(type == .native ? L("Apple Translation") : type.displayName)
+                        .tag(type)
+                }
+            }
+            .pickerStyle(.menu)
+            .controlSize(.small)
+            .disabled(engines.isEmpty)
+
+            Group {
+                if needsSelection {
+                    Text(unavailableMessage(engines, selected: engine))
+                        .foregroundStyle(.orange)
+                } else if engine == .native {
+                    Text(L("The image and recognized text stay on this Mac."))
+                } else if let service = settings.localImageTextService {
+                    if service.requiresTextConfirmation {
+                        Text(L("After confirmation, only recognized text goes to %@.", service.destination))
+                    } else {
+                        Text(L("Recognized text is sent automatically to %@. The image stays on this Mac.", service.destination))
+                    }
+                    if let configuration = service.configuration {
+                        Text(verbatim: "\(L("Model")) · \(configuration.model)")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    if engine == .magpie {
+                        Text(engine.subtitle)
+                    }
+                } else {
+                    Text(L("Enable and configure %@ above.", engine.displayName)).foregroundStyle(.orange)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func unavailableMessage(_ engines: [Engine], selected engine: Engine) -> String {
+        if settings.localQueriesOnly {
+            if #unavailable(macOS 15.0) { return L("Translation requires macOS 15") }
+            return engines.isEmpty
+                ? L("No on-device translation service is enabled. Check System Translation in Settings > Service > Sentence.")
+                : L("Choose Apple Translation for on-device image translation.")
+        }
+        if engines.isEmpty { return L("Enable a sentence translation service above.") }
+        if #unavailable(macOS 15.0), engine == .native { return L("Requires macOS 15 or later") }
+        return L("Choose an enabled service or re-enable %@ above.", engine.displayName)
     }
 }

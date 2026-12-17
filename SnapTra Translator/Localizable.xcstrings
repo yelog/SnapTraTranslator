@@ -436,6 +436,41 @@
         }
       }
     },
+    "After confirmation, only recognized text goes to %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After confirmation, only recognized text goes to %@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "確認後、認識したテキストのみを%@に送信します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "확인 후 인식된 텍스트만 %@에 보냅니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确认后仅将识别出的文字发送给 %@。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "確認後僅將辨識出的文字傳送給 %@。"
+          }
+        }
+      }
+    },
     "All Languages" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -744,6 +779,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Apple 是離線本地服務，其他需要網路。如果第三方服務呼叫失敗，將自動回退到 Apple 本地服務。"
+          }
+        }
+      }
+    },
+    "Apple Translation" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple Translation"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple の翻訳"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple 번역"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple 翻译"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apple 翻譯"
           }
         }
       }
@@ -1413,6 +1483,7 @@
       }
     },
     "Bing Translate" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -1998,6 +2069,146 @@
         }
       }
     },
+    "Choose a service…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose a service…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "サービスを選択…"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "서비스 선택…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择服务…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇服務…"
+          }
+        }
+      }
+    },
+    "Choose an enabled service for Local image rendering in Settings > Service > Sentence." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose an enabled service for Local image rendering in Settings > Service > Sentence."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「設定 → サービス → 文章」の「この Mac で画像に訳文を表示」で有効な翻訳サービスを選択してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‘설정 → 서비스 → 문장’의 ‘이 Mac에서 이미지에 번역문 표시’에서 사용 중인 서비스를 선택하세요."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在「设置 → 服务 → 句子」的「本机回绘」中选择已开启的翻译服务。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在「設定 → 服務 → 句子」的「本機重繪」中選擇已開啟的翻譯服務。"
+          }
+        }
+      }
+    },
+    "Choose an enabled service or re-enable %@ above." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose an enabled service or re-enable %@ above."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有効なサービスを選択するか、上で%@を再度有効にしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "사용 중인 서비스를 선택하거나 위에서 %@ 서비스를 다시 켜세요."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请选择已开启的服务，或在上方重新开启%@。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請選擇已開啟的服務，或在上方重新開啟%@。"
+          }
+        }
+      }
+    },
+    "Choose Apple Translation for on-device image translation." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose Apple Translation for on-device image translation."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この Mac 上だけで画像を翻訳するには「Apple の翻訳」を選んでください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 Mac에서만 이미지를 번역하려면 Apple 번역을 선택하세요."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要仅在本机翻译图片，请选择「Apple 翻译」。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "若要僅在本機翻譯圖片，請選擇「Apple 翻譯」。"
+          }
+        }
+      }
+    },
     "Choose automatic, black, or white status bar icon rendering" : {
       "localizations" : {
         "en" : {
@@ -2028,6 +2239,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "選擇狀態列圖示以自動、黑色或白色呈現"
+          }
+        }
+      }
+    },
+    "Choose different source and target languages." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose different source and target languages."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "翻訳元と翻訳先に異なる言語を選んでください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "원본 언어와 대상 언어를 다르게 선택하세요."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请选择不同的源语言和目标语言。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請選擇不同的來源語言和目標語言。"
           }
         }
       }
@@ -4530,6 +4776,41 @@
         }
       }
     },
+    "Enable a sentence translation service above." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enable a sentence translation service above."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上で文章翻訳サービスを有効にしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "위에서 문장 번역 서비스를 켜세요."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先在上方开启句子翻译服务。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請先在上方開啟句子翻譯服務。"
+          }
+        }
+      }
+    },
     "Enable a translation service in Settings > Service > Sentence." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4670,6 +4951,41 @@
         }
       }
     },
+    "Enable and configure %@ above." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enable and configure %@ above."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上の一覧で%@を有効にして設定してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "위에서 %@을(를) 켜고 설정하세요."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请在上方启用并配置 %@。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請在上方啟用並設定 %@。"
+          }
+        }
+      }
+    },
     "Enable Screen Lookup" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -4775,6 +5091,7 @@
         }
       }
     },
+
     "Enable Word Learning" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6158,6 +6475,7 @@
       }
     },
     "Google Translate" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -6616,6 +6934,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "圖片翻譯失敗"
+          }
+        }
+      }
+    },
+    "Image translation failed: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Image translation failed — %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画像を翻訳できませんでした。%@"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이미지를 번역하지 못했습니다. %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图片翻译失败。%@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "圖片翻譯失敗。%@"
           }
         }
       }
@@ -7628,6 +7981,41 @@
         }
       }
     },
+    "Local image rendering" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Local image rendering"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この Mac で画像に訳文を表示"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 Mac에서 이미지에 번역문 표시"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本机回绘"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本機重繪"
+          }
+        }
+      }
+    },
     "Local Ollama translation" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8195,7 +8583,25 @@
             "value" : "Model"
           }
         },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "モデル"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "모델"
+          }
+        },
         "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "模型"
+          }
+        },
+        "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "模型"
@@ -8309,6 +8715,7 @@
       }
     },
     "Native Translation" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -8858,6 +9265,41 @@
         }
       }
     },
+    "No translatable text found." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No translatable text found."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "翻訳できるテキストが見つかりませんでした。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "번역할 수 있는 텍스트를 찾지 못했습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未找到可翻译的文字。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "找不到可翻譯的文字。"
+          }
+        }
+      }
+    },
     "No translation result" : {
       "localizations" : {
         "en" : {
@@ -9365,6 +9807,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "句子浮窗中僅顯示譯文"
+          }
+        }
+      }
+    },
+    "Only the recognized text below will be sent to %@. The image stays on this Mac." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only the recognized text below will be sent to %@. The image stays on this Mac."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以下の認識済みテキストのみを%@に送信します。画像はこの Mac から送信されません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "아래에서 인식된 텍스트만 %@에 보냅니다. 이미지는 이 Mac에 남습니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅将下方识别出的文字发送给 %@。图片保留在本机。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅將下方辨識出的文字傳送給 %@。圖片保留在本機。"
           }
         }
       }
@@ -10665,6 +11142,76 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "僅接收穩定版"
+          }
+        }
+      }
+    },
+    "Recognized text is sent automatically to %@. The image stays on this Mac." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recognized text is sent automatically to %@. The image stays on this Mac."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "認識したテキストは%@に自動送信されます。画像はこのMac内でのみ処理されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "인식한 텍스트가 %@에 자동으로 전송됩니다. 이미지는 이 Mac에서만 처리됩니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "识别出的文字会自动发送给 %@，截图仅在本机处理。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "辨識出的文字會自動傳送給 %@，截圖僅在本機處理。"
+          }
+        }
+      }
+    },
+    "Recognizes text and draws the translation on this Mac." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recognizes text and draws the translation on this Mac."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この Mac で文字を認識し、元の位置に訳文を重ねます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 Mac에서 문자를 인식하고 원래 위치에 번역문을 표시합니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在本机识别文字，将译文画回原位。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在本機辨識文字，將譯文繪回原位。"
           }
         }
       }
@@ -12632,6 +13179,41 @@
         }
       }
     },
+    "Send Text" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send Text"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "テキストを送信"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "텍스트 보내기"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送文字"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "傳送文字"
+          }
+        }
+      }
+    },
     "Send text to %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14158,6 +14740,41 @@
         }
       }
     },
+    "Text translation" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Text translation"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "テキストの翻訳"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "텍스트 번역"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文字翻译"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文字翻譯"
+          }
+        }
+      }
+    },
     "Thai" : {
       "comment" : "Language name - use native name",
       "extractionState" : "stale",
@@ -14190,6 +14807,41 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ไทย"
+          }
+        }
+      }
+    },
+    "The image and recognized text stay on this Mac." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The image and recognized text stay on this Mac."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画像と認識したテキストはこのMac内で処理されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이미지와 인식한 텍스트는 이 Mac에서만 처리됩니다."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图片和识别出的文字都只在本机处理。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "圖片和辨識出的文字都只在本機處理。"
           }
         }
       }
@@ -14299,6 +14951,41 @@
         }
       }
     },
+    "The translation changed a number, link, username or shortcut. Check the original text." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The translation changed a number, link, username or shortcut. Check the original text."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "訳文の数値、リンク、ユーザ名、またはショートカットが原文と異なります。原文を確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "번역문의 숫자, 링크, 사용자 이름 또는 단축키가 원문과 다릅니다. 원문을 확인하세요."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "译文中的数字、链接、用户名或快捷键有变化，请核对原文。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "譯文中的數字、連結、使用者名稱或快速鍵有變動，請核對原文。"
+          }
+        }
+      }
+    },
     "There are %lld saved words. New lookups won't be recorded after you turn this off. Clear the existing records as well?" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -14404,6 +15091,7 @@
         }
       }
     },
+
     "Today" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -16168,10 +16856,28 @@
             "value" : "Used when Sentence Display is set to Image Translation"
           }
         },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「一般 → 文表示」で「画像翻訳」を選ぶと使用します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "‘일반 → 문장 표시’에서 ‘이미지 번역’을 선택하면 사용됩니다."
+          }
+        },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "当 Sentence Display 选择图片翻译时使用"
+            "value" : "在「通用 → 句子显示」选中「图片翻译」后生效。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在「一般 → 句子顯示」選擇「圖片翻譯」後生效。"
           }
         }
       }
@@ -16800,6 +17506,7 @@
       }
     },
     "Youdao Translate" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {

@@ -218,7 +218,6 @@ struct ParagraphOverlayContent: Equatable {
     var isRetranslating: Bool
     var isManualInputFallback: Bool
     var isManualTextEntry: Bool
-    var imageTranslationUsed: Bool
     var pendingImage: PendingImageTranslation?
     // Keep the manual origin even after a sentence has replaced the initial input form.
     var entryReason: ManualEntryReason?
@@ -283,8 +282,7 @@ struct ParagraphOverlayContent: Equatable {
         selectedTargetLanguageIdentifier: String? = nil,
         isRetranslating: Bool = false,
         isManualInputFallback: Bool = false,
-        isManualTextEntry: Bool = false,
-        imageTranslationUsed: Bool = false
+        isManualTextEntry: Bool = false
     ) {
         self.originalText = originalText
         self.ocrStructure = ocrStructure
@@ -300,7 +298,6 @@ struct ParagraphOverlayContent: Equatable {
         self.isManualInputFallback = isManualInputFallback
         self.isManualTextEntry = isManualTextEntry
         self.entryReason = isManualTextEntry ? .noText : nil
-        self.imageTranslationUsed = imageTranslationUsed
     }
 }
 
@@ -723,7 +720,7 @@ final class AppModel: ObservableObject {
     private var consumedReplacementSessionIDs = Set<UUID>()
     private var activeInPlaceTranslationContent: InPlaceTranslationContent?
     private var inPlaceParagraph: ParagraphOverlayContent?
-    private var activeInPlaceImageTranslationContent: InPlaceImageTranslationContent?
+    private(set) var activeInPlaceImageTranslationContent: InPlaceImageTranslationContent?
 
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
@@ -1013,6 +1010,15 @@ final class AppModel: ObservableObject {
             mode: settings.doubleTapSentenceTranslationMode
         )
 
+        if action != .disabled, usesImageSentenceTranslation, !permissions.status.screenRecording {
+            activeLookupMode = .ocrSentence
+            stopMouseTracking()
+            cancelActiveLookupWork()
+            setOverlayAnchor(NSEvent.mouseLocation)
+            showImageTranslationError(L("Enable Screen Recording"))
+            return
+        }
+
         switch action {
         case .disabled:
             isHotkeyActive = false
@@ -1221,6 +1227,9 @@ final class AppModel: ObservableObject {
                 startMouseTracking()
                 tapKeptOverlayMovementOrigin = NSEvent.mouseLocation
             }
+            if case .paragraphResult(let content) = overlayState, let pending = content.pendingImage {
+                showInPlaceImageTranslation(state: .awaitingConfirmation, rect: pending.rect)
+            }
             refreshParagraphSourceHighlight()
             overlayWindowController.show(at: overlayAnchor, makeKey: true)
             overlayWindowController.setInteractive(true)
@@ -1393,11 +1402,22 @@ final class AppModel: ObservableObject {
             : nil
         let lookupID = UUID()
         activeLookupID = lookupID
-        updateOverlay(state: .paragraphLoading, anchor: mouseLocation)
+        let imageLookup = usesImageSentenceTranslation
+        if imageLookup {
+            // OCR has not found the source rectangle yet. Keep Escape and hotkey
+            // release active without opening the sentence panel over the capture.
+            setOverlayAnchor(mouseLocation)
+            overlayWindowController.hideWindowOnly()
+            overlayState = .paragraphLoading
+            syncOverlayDismissalMonitoring()
+        } else {
+            updateOverlay(state: .paragraphLoading, anchor: mouseLocation)
+        }
         lookupTask = Task { [weak self] in
             await self?.performParagraphLookup(
                 lookupID: lookupID,
                 mouseLocation: mouseLocation,
+                imageLookup: imageLookup,
                 hoveredTextRequest: hoveredTextRequest
             )
         }
@@ -1440,7 +1460,13 @@ final class AppModel: ObservableObject {
         guard !selectedTextReplacementCoordinator.isBusy else { return false }
         isParagraphRegionInteractionActive = false
         guard rect.width > 0, rect.height > 0 else { return false }
+        let imageLookup = usesImageSentenceTranslation && contextWord == nil
         guard permissions.status.screenRecording else {
+            if imageLookup {
+                cancelActiveLookupWork()
+                showInPlaceImageTranslation(state: .failed(L("Enable Screen Recording")), rect: rect)
+                return true
+            }
             updateOverlay(state: .error(L("Enable Screen Recording")), anchor: overlayAnchor)
             return false
         }
@@ -1462,14 +1488,22 @@ final class AppModel: ObservableObject {
             updateOverlay(state: .paragraphLoading, anchor: overlayAnchor)
         } else {
             overlayWindowController.hideWindowOnly()
-            // The release may arrive between finishing the selection and receiving
-            // the capture. Keep this lookup dismissible without showing a panel.
+            // Keep the lookup dismissible if the hotkey is released during capture,
+            // even though the sentence popup stays hidden.
             overlayState = .paragraphLoading
-            syncOverlayDismissalMonitoring()
+            if imageLookup {
+                // This panel is excluded from screen capture. Keep the selected
+                // area visible from mouse-up, including while capture is pending.
+                showInPlaceImageTranslation(state: .loading, rect: rect)
+            } else {
+                syncOverlayDismissalMonitoring()
+            }
         }
 
         lookupTask = Task { [weak self] in
-            await self?.performManualParagraphRegionLookup(rect: rect, lookupID: lookupID, contextWord: contextWord)
+            await self?.performManualParagraphRegionLookup(
+                rect: rect, lookupID: lookupID, imageLookup: imageLookup, contextWord: contextWord
+            )
         }
         return true
     }
@@ -2059,10 +2093,15 @@ final class AppModel: ObservableObject {
     private func performParagraphLookup(
         lookupID: UUID,
         mouseLocation: CGPoint,
+        imageLookup: Bool,
         hoveredTextRequest: SelectedTextProbeRequest?
     ) async {
         guard !Task.isCancelled, activeLookupID == lookupID else { return }
         guard permissions.status.screenRecording else {
+            if imageLookup {
+                showImageTranslationError(L("Enable Screen Recording"))
+                return
+            }
             updateOverlay(state: .error(L("Enable Screen Recording")), anchor: mouseLocation)
             return
         }
@@ -2070,6 +2109,10 @@ final class AppModel: ObservableObject {
         guard let capture = await captureService.captureCurrentDisplay(at: mouseLocation) else {
             guard !Task.isCancelled, activeLookupID == lookupID else { return }
             paragraphHighlightWindowController.hide()
+            if imageLookup {
+                showImageTranslationError(L("Capture failed"))
+                return
+            }
             updateOverlay(state: .error(L("Capture failed")), anchor: mouseLocation)
             return
         }
@@ -2080,6 +2123,15 @@ final class AppModel: ObservableObject {
         }
 
         let normalizedPoint = normalizedCursorPoint(mouseLocation, in: capture.region.rect)
+
+        func noTextUnderCursor() {
+            paragraphHighlightWindowController.hide()
+            if imageLookup {
+                showImageTranslationError(L("No text detected"))
+            } else {
+                presentManualTextEntryFallback(anchor: mouseLocation)
+            }
+        }
 
         do {
             let selectionResult = try await ocrService.recognizeCursorParagraph(
@@ -2104,44 +2156,35 @@ final class AppModel: ObservableObject {
             }
             guard !Task.isCancelled, activeLookupID == lookupID else { return }
 
+            guard imageLookup == usesImageSentenceTranslation else {
+                showImageTranslationError(L("Settings changed. Select the area again."))
+                return
+            }
             switch selectionResult {
             case .noText:
-                paragraphHighlightWindowController.hide()
-                presentManualTextEntryFallback(anchor: mouseLocation)
+                noTextUnderCursor()
                 return
             case .textLine(let line):
                 let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else {
-                    paragraphHighlightWindowController.hide()
-                    presentManualTextEntryFallback(anchor: mouseLocation)
+                    noTextUnderCursor()
                     return
                 }
 
                 let lineRect = screenRect(for: line.boundingBox, in: capture.region.rect)
                 setParagraphSourceRegion(lineRect, selectionMode: .cursorParagraph)
 
-                let languagePair = resolveParagraphLanguagePair(for: text)
-                let sourceLanguage = languagePair.sourceLanguage
-
                 if usesImageSentenceTranslation {
-                    guard let imageData = pngData(from: capture.image, normalizedRect: line.boundingBox) else {
-                        showInPlaceImageTranslation(
-                            state: .failed(L("Image translation failed")),
-                            rect: lineRect
-                        )
-                        return
-                    }
-
                     await performImageSentenceTranslation(
-                        imageData: imageData,
-                        sourceRect: lineRect,
-                        languagePair: languagePair,
+                        image: capture.image, captureRect: capture.region.rect,
+                        selection: RecognizedParagraph(text: text, lines: [line], boundingBox: line.boundingBox),
                         lookupID: lookupID
                     )
                     return
                 }
 
-                handleRecognizedSentence(text, sourceLanguage: sourceLanguage)
+                let languagePair = resolveParagraphLanguagePair(for: text)
+                handleRecognizedSentence(text, sourceLanguage: languagePair.sourceLanguage)
 
                 let sources = settings.initialSentenceTranslationSources
                 let initialContent = makeSentenceContent(
@@ -2174,34 +2217,19 @@ final class AppModel: ObservableObject {
                 return
             case .english(let paragraph):
                 let paragraphRect = screenRect(for: paragraph.boundingBox, in: capture.region.rect)
-                let bodyFontSize = OCRService.estimatedDisplayFontSize(
-                    for: paragraph,
-                    in: capture.region.rect
-                )
                 setParagraphSourceRegion(paragraphRect, selectionMode: .cursorParagraph)
 
-                let languagePair = resolveParagraphLanguagePair(for: paragraph.text)
-                let sourceLanguage = languagePair.sourceLanguage
-
                 if usesImageSentenceTranslation {
-                    guard let imageData = pngData(from: capture.image, normalizedRect: paragraph.boundingBox) else {
-                        showInPlaceImageTranslation(
-                            state: .failed(L("Image translation failed")),
-                            rect: paragraphRect
-                        )
-                        return
-                    }
-
                     await performImageSentenceTranslation(
-                        imageData: imageData,
-                        sourceRect: paragraphRect,
-                        languagePair: languagePair,
+                        image: capture.image, captureRect: capture.region.rect,
+                        selection: paragraph,
                         lookupID: lookupID
                     )
                     return
                 }
 
-                handleRecognizedSentence(paragraph.text, sourceLanguage: sourceLanguage)
+                let languagePair = resolveParagraphLanguagePair(for: paragraph.text)
+                handleRecognizedSentence(paragraph.text, sourceLanguage: languagePair.sourceLanguage)
 
                 let sources = settings.initialSentenceTranslationSources
                 let structure = ParagraphTextStructure.fromRecognizedLines(paragraph.lines)
@@ -2210,7 +2238,7 @@ final class AppModel: ObservableObject {
                     ocrStructure: structure,
                     languagePair: languagePair,
                     sources: sources,
-                    bodyFontSize: bodyFontSize
+                    bodyFontSize: OCRService.estimatedDisplayFontSize(for: paragraph, in: capture.region.rect)
                 )
                 let usesInPlaceTranslation = shouldUseInPlaceSentenceTranslation(
                     for: paragraphRect,
@@ -2247,6 +2275,10 @@ final class AppModel: ObservableObject {
             if settings.debugShowOcrRegion {
                 debugOverlayWindowController.show(at: capture.region.rect)
             }
+            if imageLookup {
+                showImageTranslationError(L("Text recognition failed. Please try again."))
+                return
+            }
             let content = ParagraphOverlayContent(
                 originalText: nil,
                 translationState: .failed(L("Text recognition failed. Please try again."))
@@ -2255,12 +2287,19 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func performManualParagraphRegionLookup(rect: CGRect, lookupID: UUID, contextWord: OverlayContent?) async {
+    private func performManualParagraphRegionLookup(
+        rect: CGRect, lookupID: UUID, imageLookup: Bool, contextWord: OverlayContent?
+    ) async {
         guard !Task.isCancelled, activeLookupID == lookupID else { return }
         let anchor = overlayAnchor
 
         guard let capture = await captureService.capture(rect: rect) else {
             guard !Task.isCancelled, activeLookupID == lookupID else { return }
+            if imageLookup {
+                showImageTranslationError(L("Capture failed"))
+                return
+            }
+            hideInPlaceTranslation()
             if let contextWord {
                 presentManualTextEntryFallback(anchor: anchor, reason: .captureFailed, contextWord: contextWord)
                 return
@@ -2279,22 +2318,13 @@ final class AppModel: ObservableObject {
             debugOverlayWindowController.show(at: capture.region.rect)
         }
 
-        if usesImageSentenceTranslation && contextWord == nil {
-            guard let imageData = pngData(from: capture.image) else {
-                showInPlaceImageTranslation(
-                    state: .failed(L("Image translation failed")),
-                    rect: capture.region.rect
-                )
+        if imageLookup {
+            guard usesImageSentenceTranslation else {
+                showImageTranslationError(L("Settings changed. Select the area again."))
                 return
             }
-
-            let languagePair = await resolveManualImageTranslationLanguagePair(from: capture.image)
-
             await performImageSentenceTranslation(
-                imageData: imageData,
-                sourceRect: capture.region.rect,
-                languagePair: languagePair,
-                lookupID: lookupID
+                image: capture.image, captureRect: capture.region.rect, lookupID: lookupID
             )
             return
         }
@@ -3299,27 +3329,184 @@ final class AppModel: ObservableObject {
         settings.sentenceTranslationPresentationMode == .imageTranslation
     }
 
-    private func performImageSentenceTranslation(
-        imageData: Data,
-        sourceRect: CGRect,
-        languagePair: LookupLanguagePair,
+    func performImageSentenceTranslation(
+        image: CGImage,
+        captureRect: CGRect,
+        selection: RecognizedParagraph? = nil,
         lookupID: UUID
     ) async {
-        guard !Task.isCancelled, activeLookupID == lookupID else { return }
+        guard !Task.isCancelled, activeLookupID == lookupID, usesImageSentenceTranslation else { return }
         let source = settings.imageTranslationSource
-        guard !settings.localQueriesOnly, source.isEnabled else {
-            let message = settings.localQueriesOnly
-                ? L("Image translation is paused. Choose text display for on-device translation.")
-                : L("Enable an image translation service in Settings > Service > Sentence")
-            showInPlaceImageTranslation(state: .failed(message), rect: sourceRect)
+        guard let region = ImageTranslationRegion(
+            image: image, captureRect: captureRect, selection: selection?.boundingBox,
+            padding: source.provider == .local ? 4 : 0
+        ) else {
+            showImageTranslationError(L("Image translation failed"))
             return
         }
+        showInPlaceImageTranslation(state: .loading, rect: region.screenRect)
+        guard source.isEnabled else {
+            showImageTranslationError(L("Enable an image translation service in Settings > Service > Sentence"))
+            return
+        }
+        if settings.localQueriesOnly && (source.provider != .local || settings.localImageTranslationEngine != .native) {
+            if #available(macOS 15, *) {
+                showImageTranslationError(L("Choose Apple Translation for on-device image translation."))
+            } else {
+                showImageTranslationError(L("Translation requires macOS 15"))
+            }
+            return
+        }
+        let pair: LookupLanguagePair
+        let payload: PendingImageTranslation.Payload
+        switch source.provider {
+        case .baidu:
+            let representation = NSBitmapImageRep(cgImage: region.image)
+            guard let data = representation.representation(using: .png, properties: [:]) else {
+                showImageTranslationError(L("Image translation failed"))
+                return
+            }
+            if let selection {
+                pair = resolveParagraphLanguagePair(for: selection.text)
+            } else {
+                pair = await resolveManualImageTranslationLanguagePair(from: region.image)
+            }
+            payload = .image(data, settings.imageTranslationProviderConfiguration(for: .baidu))
+
+        case .local:
+            guard let service = settings.localImageTextService else {
+                showImageTranslationError(L("Choose an enabled service for Local image rendering in Settings > Service > Sentence."))
+                return
+            }
+            let lines: [RecognizedTextLine]
+            if let selection {
+                lines = selection.lines
+            } else {
+                do {
+                    lines = try await ocrService.recognizeImageTranslationLines(
+                        in: region.image, language: settings.sourceLanguage
+                    )
+                } catch {
+                    guard !Task.isCancelled, activeLookupID == lookupID else { return }
+                    showImageTranslationError(L("Text recognition failed. Please try again."))
+                    return
+                }
+            }
+            guard !Task.isCancelled, activeLookupID == lookupID else { return }
+            guard source == settings.imageTranslationSource, service == settings.localImageTextService,
+                  usesImageSentenceTranslation else {
+                showImageTranslationError(L("Settings changed. Select the area again."))
+                return
+            }
+            let plan = LocalImageTranslation(region: region, lines: lines)
+            guard !plan.texts.isEmpty else {
+                showImageTranslationError(lines.isEmpty ? L("No text detected") : L("No translatable text found."))
+                return
+            }
+            pair = resolveParagraphLanguagePair(for: plan.originalText)
+            guard !pair.isSameLanguage else {
+                showImageTranslationError(L("Choose different source and target languages."))
+                return
+            }
+            if !service.requiresTextConfirmation {
+                await translateAndRender(plan, languages: pair, service: service, lookupID: lookupID)
+                return
+            }
+            payload = .text(plan, service)
+        }
+
+        guard !Task.isCancelled, activeLookupID == lookupID else { return }
+        let pending = PendingImageTranslation(id: lookupID, rect: region.screenRect, languages: pair, payload: payload)
+        guard pending.canSend(using: settings, lookupID: activeLookupID) else {
+            showImageTranslationError(L("Settings changed. Select the area again."))
+            return
+        }
+        applyInPlaceImageTranslationState(.awaitingConfirmation, lookupID: lookupID)
         var preview = ParagraphOverlayContent(translationState: .failed(""), showsNativeTranslation: false)
-        preview.pendingImage = PendingImageTranslation(
-            id: lookupID, data: imageData, rect: sourceRect, languages: languagePair,
-            configuration: settings.imageTranslationProviderConfiguration(for: source.provider)
-        )
+        preview.pendingImage = pending
         updateOverlay(state: .paragraphResult(preview), anchor: overlayAnchor)
+    }
+
+    private func showImageTranslationError(_ message: String) {
+        if let rect = activeInPlaceImageTranslationContent?.sourceRect ?? activeParagraphRect, !rect.isEmpty {
+            showInPlaceImageTranslation(state: .failed(message), rect: rect)
+            return
+        }
+        // Before a cursor lookup has a text box, keep the error near the cursor.
+        var rect = CGRect(x: overlayAnchor.x - 120, y: overlayAnchor.y - 18, width: 240, height: 36)
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(overlayAnchor) }) {
+            let visible = screen.visibleFrame
+            rect.origin.x = max(visible.minX, min(rect.minX, visible.maxX - rect.width))
+            rect.origin.y = max(visible.minY, min(rect.minY, visible.maxY - rect.height))
+        }
+        showInPlaceImageTranslation(state: .failed(message), rect: rect)
+    }
+
+    private func translateAndRender(
+        _ plan: LocalImageTranslation,
+        languages: LookupLanguagePair,
+        service: LocalImageTextService,
+        lookupID: UUID
+    ) async {
+        func isCurrent() -> Bool {
+            activeLookupID == lookupID && usesImageSentenceTranslation
+                && settings.imageTranslationSource == .init(provider: .local, isEnabled: true)
+                && settings.localImageTextService == service
+        }
+        do {
+            let translations: [String]
+            if service.provider != .native {
+                translations = try await sentenceTranslationService.translateImageBlocks(
+                    plan.texts, service: service,
+                    sourceLanguage: languages.sourceIdentifier, targetLanguage: languages.targetIdentifier,
+                    canSend: isCurrent
+                )
+            } else {
+                guard #available(macOS 15.0, *) else {
+                    showImageTranslationError(L("Translation requires macOS 15"))
+                    return
+                }
+                let strategy = settings.appleTranslationStrategy
+                let status = await refreshLanguageAvailabilityStatus(for: languages, strategy: strategy)
+                guard !Task.isCancelled, activeLookupID == lookupID else { return }
+                guard status == .installed else {
+                    showImageTranslationError(message(for: status, pair: languages))
+                    return
+                }
+                translations = try await translationBridge.translateBatch(
+                    texts: plan.texts, source: languages.sourceLanguage, target: languages.targetLanguage,
+                    strategy: strategy
+                )
+            }
+            guard !Task.isCancelled, activeLookupID == lookupID else { return }
+            let result = try await plan.applying(translations)
+            guard !Task.isCancelled, activeLookupID == lookupID else { return }
+            guard isCurrent() else {
+                showImageTranslationError(L("Settings changed. Select the area again."))
+                return
+            }
+            switch result {
+            case .image(let data):
+                applyInPlaceImageTranslationState(.ready(data), lookupID: lookupID)
+            case .unchanged:
+                showImageTranslationError(L("No translatable text found."))
+            case .changedValue:
+                showImageTranslationError(L("The translation changed a number, link, username or shortcut. Check the original text."))
+            case .text(let text):
+                let colors = await plan.fallbackColors()
+                guard !Task.isCancelled, isCurrent() else { return }
+                applyInPlaceImageTranslationState(.text(text, colors: colors), lookupID: lookupID)
+            }
+        } catch {
+            guard !Task.isCancelled, activeLookupID == lookupID else { return }
+            if !isCurrent() {
+                showImageTranslationError(L("Settings changed. Select the area again."))
+            } else if case TranslationError.timeout = error {
+                showImageTranslationError(L("Translation timeout. Please try again."))
+            } else {
+                showImageTranslationError(L("Image translation failed: %@", error.localizedDescription))
+            }
+        }
     }
 
     func confirmImageTranslation(id: UUID) {
@@ -3327,7 +3514,7 @@ final class AppModel: ObservableObject {
               let pending = content.pendingImage, pending.id == id, activeLookupID == id else { return }
         overlayState = .idle
         guard pending.canSend(using: settings, lookupID: activeLookupID) else {
-            showInPlaceImageTranslation(state: .failed(L("Settings changed. Select the area again.")), rect: pending.rect)
+            showImageTranslationError(L("Settings changed. Select the area again."))
             return
         }
         showInPlaceImageTranslation(state: .loading, rect: pending.rect)
@@ -3337,18 +3524,32 @@ final class AppModel: ObservableObject {
     private func sendImageTranslation(_ pending: PendingImageTranslation) async {
         guard !Task.isCancelled, activeLookupID == pending.id else { return }
         guard pending.canSend(using: settings, lookupID: activeLookupID) else {
-            applyInPlaceImageTranslationState(.failed(L("Settings changed. Select the area again.")), lookupID: pending.id)
+            showImageTranslationError(L("Settings changed. Select the area again."))
             return
         }
         let lookupID = pending.id
         let languagePair = pending.languages
+        switch pending.payload {
+        case .text(let plan, let service):
+            await translateAndRender(plan, languages: languagePair, service: service, lookupID: lookupID)
+        case .image(let data, let configuration):
+            await translateBaiduImage(data, configuration: configuration, languages: languagePair, lookupID: lookupID)
+        }
+    }
+
+    private func translateBaiduImage(
+        _ data: Data,
+        configuration: ImageTranslationProviderConfiguration,
+        languages: LookupLanguagePair,
+        lookupID: UUID
+    ) async {
         do {
             let result = try await imageTranslationService.translate(
-                imageData: pending.data,
-                provider: pending.configuration.provider,
-                sourceLanguage: languagePair.sourceIdentifier,
-                targetLanguage: languagePair.targetIdentifier,
-                configuration: pending.configuration
+                imageData: data,
+                provider: configuration.provider,
+                sourceLanguage: languages.sourceIdentifier,
+                targetLanguage: languages.targetIdentifier,
+                configuration: configuration
             )
             guard !Task.isCancelled, activeLookupID == lookupID else { return }
 
@@ -4069,7 +4270,8 @@ final class AppModel: ObservableObject {
             && activeSelectedTextProbeRequest?.frontmostApplicationProcessIdentifier != nil
             && activeSelectedTextProbeRequest?.frontmostApplicationProcessIdentifier
                 == NSWorkspace.shared.frontmostApplication?.processIdentifier
-        guard isHotkeyActive || isParagraphOverlayPresented || isTapKeptOverlayPresented else { return }
+        guard isHotkeyActive || isParagraphOverlayPresented || isTapKeptOverlayPresented
+                || activeInPlaceImageTranslationContent != nil else { return }
         cancelActiveLookupWork()
         hideOverlay()
         if shouldRestartSelectionProbe {
@@ -4087,11 +4289,12 @@ final class AppModel: ObservableObject {
     }
 
     private func handleTranslationSettingsChanged() {
+        let hadImage = activeInPlaceImageTranslationContent != nil
         clearSelectedTextReplacementSession()
         cancelActiveLookupWork()
         lastAvailabilityKey = nil
 
-        if overlayState != .idle {
+        if hadImage || overlayState != .idle {
             hideOverlay()
         }
 
@@ -4355,42 +4558,6 @@ final class AppModel: ObservableObject {
         )
     }
 
-    private func pngData(from image: CGImage, normalizedRect: CGRect? = nil) -> Data? {
-        let imageToEncode: CGImage
-        if let normalizedRect {
-            guard let cropped = croppedImage(from: image, normalizedRect: normalizedRect) else {
-                return nil
-            }
-            imageToEncode = cropped
-        } else {
-            imageToEncode = image
-        }
-
-        let representation = NSBitmapImageRep(cgImage: imageToEncode)
-        return representation.representation(using: .png, properties: [:])
-    }
-
-    private func croppedImage(from image: CGImage, normalizedRect: CGRect) -> CGImage? {
-        let rect = normalizedRect.standardized
-        let clampedX = max(0, min(rect.minX, 1))
-        let clampedY = max(0, min(rect.minY, 1))
-        let clampedMaxX = max(clampedX, min(rect.maxX, 1))
-        let clampedMaxY = max(clampedY, min(rect.maxY, 1))
-
-        let pixelRect = CGRect(
-            x: clampedX * CGFloat(image.width),
-            y: clampedY * CGFloat(image.height),
-            width: max(1, (clampedMaxX - clampedX) * CGFloat(image.width)),
-            height: max(1, (clampedMaxY - clampedY) * CGFloat(image.height))
-        ).integral
-
-        guard pixelRect.width > 0, pixelRect.height > 0 else {
-            return nil
-        }
-
-        return image.cropping(to: pixelRect)
-    }
-
     private func shouldUseInPlaceSentenceTranslation(for rect: CGRect, text: String) -> Bool {
         guard settings.sentenceTranslationPresentationMode == .inPlace else {
             return false
@@ -4449,14 +4616,16 @@ final class AppModel: ObservableObject {
         state: InPlaceImageTranslationState,
         rect: CGRect
     ) {
-        let content = InPlaceImageTranslationContent(
-            state: state,
-            sourceRect: rect,
-            showsLoadingScan: paragraphSourceRegion?.selectionMode == .cursorParagraph
-        )
+        let content = InPlaceImageTranslationContent(state: state, sourceRect: rect)
+        guard activeInPlaceImageTranslationContent != content else { return }
         paragraphHighlightWindowController.hide()
         overlayWindowController.hideWindowOnly()
         activeInPlaceImageTranslationContent = content
+        // A restored send preview still needs its pending request. All other
+        // image states are presented entirely by the in-place window.
+        if state != .awaitingConfirmation, overlayState != .idle {
+            overlayState = .idle
+        }
         inPlaceImageTranslationWindowController.show(content: content)
         syncOverlayDismissalMonitoring()
     }
@@ -4465,15 +4634,8 @@ final class AppModel: ObservableObject {
         _ state: InPlaceImageTranslationState,
         lookupID: UUID
     ) {
-        guard activeLookupID == lookupID,
-              var content = activeInPlaceImageTranslationContent else {
-            return
-        }
-
-        content.state = state
-        activeInPlaceImageTranslationContent = content
-        inPlaceImageTranslationWindowController.show(content: content)
-        syncOverlayDismissalMonitoring()
+        guard activeLookupID == lookupID, let content = activeInPlaceImageTranslationContent else { return }
+        showInPlaceImageTranslation(state: state, rect: content.sourceRect)
     }
 
     private func hideInPlaceTranslation() {
@@ -4718,6 +4880,7 @@ final class AppModel: ObservableObject {
     ) {
         pendingWordFailure = nil
         if case .paragraphResult(let content) = overlayState, content.pendingImage != nil {
+            hideInPlaceTranslation()
             overlayState = .idle
             overlayWindowController.hideWindowOnly()
         }

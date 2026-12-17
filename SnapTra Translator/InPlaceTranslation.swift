@@ -279,89 +279,73 @@ struct InPlaceTranslationView: View {
 struct InPlaceImageTranslationContent: Equatable {
     var state: InPlaceImageTranslationState
     var sourceRect: CGRect
-    let showsLoadingScan: Bool
 }
 
 enum InPlaceImageTranslationState: Equatable {
     case loading
+    case awaitingConfirmation
     case ready(Data)
+    case text(String, colors: LocalImageRenderer.TextColors? = nil)
     case failed(String)
 }
 
-enum InPlaceImageTranslationLoadingAppearance {
-    static let backgroundOpacity: Double = 0
-    static let beamHaloPeakOpacity: Double = 0.34
-    static let beamCoreOpacity: Double = 0.68
-    static let cornerStrokeOpacity: Double = 0.82
-    static let scanDuration: TimeInterval = 1.4
-    static let beamHaloHalf: CGFloat = 28
-    static let beamCoreWidth: CGFloat = 2.5
-
-    static func beamCenterX(elapsed: TimeInterval, width: CGFloat) -> CGFloat {
-        guard width > 0 else { return 0 }
-
-        let travel = width + beamHaloHalf * 2
-        let period = scanDuration * 2
-        let t = elapsed.truncatingRemainder(dividingBy: period) / period
-        let raw = t < 0.5 ? t * 2 : (1 - t) * 2
-        let eased = raw < 0.5
-            ? 2 * raw * raw
-            : 1 - pow(-2 * raw + 2, 2) / 2
-
-        return -beamHaloHalf + eased * travel
-    }
-
-    static func cornerLength(for size: CGSize) -> CGFloat {
-        min(min(size.width, size.height) * 0.22, 22)
-    }
-}
-
 struct InPlaceImageTranslationView: View {
-    let content: InPlaceImageTranslationContent
+    let state: InPlaceImageTranslationState
+    let layout: ImageTranslationOverlayLayout
 
     var body: some View {
-        GeometryReader { proxy in
-            ZStack {
-                switch content.state {
-                case .loading:
-                    if content.showsLoadingScan {
-                        InPlaceImageTranslationLoadingView()
-                    } else {
-                        InPlaceTranslationProgressView()
-                    }
-                case .ready(let imageData):
-                    if let image = NSImage(data: imageData) {
-                        Image(nsImage: image)
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                            .frame(width: proxy.size.width, height: proxy.size.height)
-                            .clipped()
-                    } else {
-                        fallbackContent(message: L("Image translation failed"), size: proxy.size)
-                    }
-                case .failed(let message):
-                    fallbackContent(message: message, size: proxy.size)
+        let rect = layout.imageRect
+        ZStack(alignment: .topLeading) {
+            switch state {
+            case .loading:
+                InPlaceImageTranslationLoadingView(layout: layout)
+            case .awaitingConfirmation:
+                Color.clear
+            case .ready(let data):
+                if let image = NSImage(data: data) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: rect.width, height: rect.height)
+                        .clipped()
+                        .position(x: rect.midX, y: rect.midY)
+                } else {
+                    failure(L("Image translation failed"))
                 }
+            case .text(let text, let colors):
+                // If no block fits, reflow the validated text in the selection.
+                Text(verbatim: text)
+                    .font(.system(size: min(16, max(10, rect.height * 0.72))))
+                    .allowsTightening(true)
+                    .minimumScaleFactor(0.5)
+                    .padding(min(6, min(rect.width, rect.height) * 0.08))
+                    .frame(width: rect.width, height: rect.height, alignment: .leading)
+                    .foregroundStyle(colors.map { Color(cgColor: $0.foreground) } ?? Color.primary)
+                    .background(colors.map { Color(cgColor: $0.background) } ?? Color(nsColor: .windowBackgroundColor))
+                    .clipped()
+                    .position(x: rect.midX, y: rect.midY)
+            case .failed(let message):
+                failure(message)
+            }
+            if state != .loading {
+                ImageTranslationFrame(layout: layout, isLoading: false, elapsed: 0)
             }
         }
+        .frame(width: layout.panelFrame.width, height: layout.panelFrame.height)
     }
 
-    private func fallbackContent(message: String, size: CGSize) -> some View {
-        ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: size.height < 32 ? 4 : 7, style: .continuous)
-                .fill(Color(nsColor: .windowBackgroundColor))
-                .overlay(
-                    RoundedRectangle(cornerRadius: size.height < 32 ? 4 : 7, style: .continuous)
-                        .strokeBorder(Color(nsColor: NSColor(calibratedWhite: 0.68, alpha: 1)).opacity(0.55), lineWidth: 0.75)
-                )
-                .shadow(color: .black.opacity(0.10), radius: 2, x: 0, y: 1)
-
-            Text(message)
-                .font(.system(size: max(11, min(15, size.height * 0.28)), weight: .semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(3)
-                .padding(size.height < 32 ? 4 : 8)
-        }
+    private func failure(_ message: String) -> some View {
+        let center = layout.statusCenter ?? CGPoint(x: layout.imageRect.midX, y: layout.imageRect.midY)
+        return Label(message, systemImage: "exclamationmark.circle")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.white)
+            .lineLimit(3)
+            .minimumScaleFactor(0.85)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color(red: 0.10, green: 0.14, blue: 0.20), in: RoundedRectangle(cornerRadius: 10))
+            .frame(width: min(layout.panelFrame.width, 400))
+            .position(center)
     }
 }
 
@@ -376,127 +360,17 @@ private struct InPlaceTranslationProgressView: View {
 }
 
 private struct InPlaceImageTranslationLoadingView: View {
-    private let accentColor = Color(red: 0.18, green: 0.88, blue: 0.42)
-
-    @State private var startDate: Date = .now
+    let layout: ImageTranslationOverlayLayout
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var started = Date.now
 
     var body: some View {
-        GeometryReader { proxy in
-            let cornerRadius: CGFloat = proxy.size.height < 32 ? 4 : 7
-
-            TimelineView(.animation) { timeline in
-                Canvas { ctx, canvasSize in
-                    let elapsed = timeline.date.timeIntervalSince(startDate)
-                    let centerX = InPlaceImageTranslationLoadingAppearance.beamCenterX(
-                        elapsed: elapsed,
-                        width: canvasSize.width
-                    )
-
-                    drawBeam(ctx: ctx, canvasSize: canvasSize, centerX: centerX)
-                    drawCorners(ctx: ctx, canvasSize: canvasSize)
-                }
-            }
-            .background(Color.clear.opacity(InPlaceImageTranslationLoadingAppearance.backgroundOpacity))
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .allowsHitTesting(false)
-            .accessibilityLabel(Text(L("Translating")))
-            .onAppear {
-                startDate = .now
-            }
-        }
-    }
-
-    private func drawBeam(ctx: GraphicsContext, canvasSize: CGSize, centerX: CGFloat) {
-        let totalHalf = InPlaceImageTranslationLoadingAppearance.beamHaloHalf
-            + InPlaceImageTranslationLoadingAppearance.beamCoreWidth / 2
-        let haloLeft = centerX - totalHalf
-        let haloRight = centerX + totalHalf
-        let clampedLeft = max(0, haloLeft)
-        let clampedRight = min(canvasSize.width, haloRight)
-
-        if clampedRight > clampedLeft {
-            let haloRect = CGRect(
-                x: clampedLeft,
-                y: 0,
-                width: clampedRight - clampedLeft,
-                height: canvasSize.height
-            )
-            let haloGradient = Gradient(stops: [
-                .init(color: accentColor.opacity(0), location: 0),
-                .init(
-                    color: accentColor.opacity(InPlaceImageTranslationLoadingAppearance.beamHaloPeakOpacity * 0.36),
-                    location: 0.25
-                ),
-                .init(
-                    color: accentColor.opacity(InPlaceImageTranslationLoadingAppearance.beamHaloPeakOpacity),
-                    location: 0.48
-                ),
-                .init(
-                    color: accentColor.opacity(InPlaceImageTranslationLoadingAppearance.beamHaloPeakOpacity),
-                    location: 0.52
-                ),
-                .init(
-                    color: accentColor.opacity(InPlaceImageTranslationLoadingAppearance.beamHaloPeakOpacity * 0.36),
-                    location: 0.75
-                ),
-                .init(color: accentColor.opacity(0), location: 1),
-            ])
-
-            ctx.fill(
-                Path(haloRect),
-                with: .linearGradient(
-                    haloGradient,
-                    startPoint: CGPoint(x: haloLeft, y: canvasSize.height / 2),
-                    endPoint: CGPoint(x: haloRight, y: canvasSize.height / 2)
-                )
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { timeline in
+            ImageTranslationFrame(
+                layout: layout, isLoading: true, elapsed: max(0, timeline.date.timeIntervalSince(started)),
+                reduceMotion: reduceMotion
             )
         }
-
-        let coreLeft = max(0, centerX - InPlaceImageTranslationLoadingAppearance.beamCoreWidth / 2)
-        let coreRight = min(canvasSize.width, centerX + InPlaceImageTranslationLoadingAppearance.beamCoreWidth / 2)
-        guard coreRight > coreLeft else { return }
-
-        let coreRect = CGRect(
-            x: coreLeft,
-            y: 0,
-            width: coreRight - coreLeft,
-            height: canvasSize.height
-        )
-        ctx.fill(
-            Path(coreRect),
-            with: .color(accentColor.opacity(InPlaceImageTranslationLoadingAppearance.beamCoreOpacity))
-        )
-    }
-
-    private func drawCorners(ctx: GraphicsContext, canvasSize: CGSize) {
-        let size = CGSize(width: canvasSize.width, height: canvasSize.height)
-        let cornerLength = InPlaceImageTranslationLoadingAppearance.cornerLength(for: size)
-        guard cornerLength > 0 else { return }
-
-        let rect = CGRect(origin: .zero, size: size)
-        var path = Path()
-
-        path.move(to: CGPoint(x: rect.minX, y: rect.minY + cornerLength))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.minX + cornerLength, y: rect.minY))
-
-        path.move(to: CGPoint(x: rect.maxX - cornerLength, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + cornerLength))
-
-        path.move(to: CGPoint(x: rect.minX, y: rect.maxY - cornerLength))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX + cornerLength, y: rect.maxY))
-
-        path.move(to: CGPoint(x: rect.maxX - cornerLength, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - cornerLength))
-
-        ctx.stroke(
-            path,
-            with: .color(accentColor.opacity(InPlaceImageTranslationLoadingAppearance.cornerStrokeOpacity)),
-            style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round)
-        )
     }
 }
 
@@ -618,6 +492,7 @@ final class InPlaceTranslationWindowController: NSWindowController {
 @MainActor
 final class InPlaceImageTranslationWindowController: NSWindowController {
     private let hostingView: NSHostingView<AnyView>
+    private var sourceRect: CGRect?
 
     init() {
         hostingView = NSHostingView(rootView: AnyView(EmptyView()))
@@ -627,6 +502,7 @@ final class InPlaceImageTranslationWindowController: NSWindowController {
             backing: .buffered,
             defer: false
         )
+        hostingView.sizingOptions = []
         panel.contentView = hostingView
         panel.isReleasedWhenClosed = false
         panel.isOpaque = false
@@ -647,18 +523,29 @@ final class InPlaceImageTranslationWindowController: NSWindowController {
 
     func show(content: InPlaceImageTranslationContent) {
         guard let window else { return }
-        hostingView.rootView = AnyView(InPlaceImageTranslationView(content: content))
-        window.setFrame(content.sourceRect, display: true)
+        let rect = content.sourceRect
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let screen = NSScreen.screens.first { $0.frame.contains(center) }
+        let showsError = if case .failed = content.state { true } else { false }
+        let layout = ImageTranslationOverlayLayout(
+            sourceRect: rect, screenFrame: screen?.frame ?? rect, visibleFrame: screen?.visibleFrame ?? rect,
+            showsError: showsError
+        )
+        sourceRect = rect
+        hostingView.rootView = AnyView(InPlaceImageTranslationView(state: content.state, layout: layout))
+        window.setFrame(layout.panelFrame, display: true)
         window.orderFrontRegardless()
     }
 
     func hide() {
+        sourceRect = nil
         hostingView.rootView = AnyView(EmptyView())
         window?.orderOut(nil)
     }
 
     var visibleFrame: CGRect? {
         guard let window, window.isVisible else { return nil }
-        return window.frame
+        // Extra transparent space around the status must not intercept outside clicks.
+        return sourceRect
     }
 }

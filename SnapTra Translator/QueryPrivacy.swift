@@ -36,18 +36,44 @@ extension ImageTranslationProviderConfiguration {
     }
 }
 
+/// Keep the selected service and its destination fixed from recognition to rendering.
+struct LocalImageTextService: Equatable {
+    let provider: SentenceTranslationSource.SourceType
+    let configuration: LLMProviderConfiguration?
+
+    // Magpie receives text automatically, but is still blocked by localQueriesOnly.
+    var requiresTextConfirmation: Bool {
+        provider != .native && provider != .magpie
+    }
+
+    var destination: String {
+        guard let configuration else { return provider.displayName }
+        return SettingsStore.endpointLabel(configuration.baseURL, provider: provider.displayName)
+    }
+}
+
 struct PendingImageTranslation: Equatable {
+    enum Payload: Equatable {
+        case image(Data, ImageTranslationProviderConfiguration)
+        case text(LocalImageTranslation, LocalImageTextService)
+    }
+
     let id: UUID
-    let data: Data
     let rect: CGRect
     let languages: LookupLanguagePair
-    let configuration: ImageTranslationProviderConfiguration
+    let payload: Payload
 
     func canSend(using settings: SettingsStore, lookupID: UUID?) -> Bool {
         guard lookupID == id, !settings.localQueriesOnly,
               settings.sentenceTranslationPresentationMode == .imageTranslation,
-              settings.imageTranslationSource.isEnabled,
-              settings.imageTranslationSource.provider == configuration.provider else { return false }
-        return settings.imageTranslationProviderConfiguration(for: configuration.provider) == configuration
+              settings.imageTranslationSource.isEnabled else { return false }
+        switch payload {
+        case .image(_, let configuration):
+            return settings.imageTranslationSource.provider == .baidu && configuration.provider == .baidu
+                && settings.imageTranslationProviderConfiguration(for: .baidu) == configuration
+        case .text(_, let service):
+            return settings.imageTranslationSource.provider == .local && service.requiresTextConfirmation
+                && settings.localImageTextService == service
+        }
     }
 }

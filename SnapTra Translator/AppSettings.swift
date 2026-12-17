@@ -257,6 +257,7 @@ enum AppSettingKey {
     static let sentenceTranslationPresentationMode = "sentenceTranslationPresentationMode"
     static let imageTranslationSource = "imageTranslationSource"
     static let imageTranslationSourceEnabled = "imageTranslationSourceEnabled"
+    static let localImageTranslationEngine = "localImageTranslationEngine"
     static let autoCheckUpdates = "autoCheckUpdates"
     static let updateChannel = "updateChannel"
     static let debugShowChannelSelector = "debugShowChannelSelector"

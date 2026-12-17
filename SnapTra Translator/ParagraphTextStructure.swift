@@ -99,7 +99,9 @@ struct ParagraphTextStructure: Equatable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func fromRecognizedLines(_ lines: [RecognizedTextLine]) -> ParagraphTextStructure {
+    static func fromRecognizedLines(
+        _ lines: [RecognizedTextLine], maximumLineHeightRatio: CGFloat = 1.4
+    ) -> ParagraphTextStructure {
         var blocks: [ParagraphTextBlock] = []
         var previous: RecognizedTextLine?
         var blockStartX: CGFloat = 0
@@ -107,7 +109,7 @@ struct ParagraphTextStructure: Equatable {
         for line in lines {
             let block = parseLine(line.text)
             if block.kind == .plainLine, let previousLine = previous, let last = blocks.last,
-               isAdjacentTextLine(previous: previousLine, next: line) {
+               isAdjacentTextLine(previous: previousLine, next: line, maximumHeightRatio: maximumLineHeightRatio) {
                 let continuesBlock: Bool
                 switch last.kind {
                 case .plainLine:
@@ -170,12 +172,14 @@ struct ParagraphTextStructure: Equatable {
         return ParagraphTextBlock(kind: .plainLine, bodyLines: [text])
     }
 
-    private static func isAdjacentTextLine(previous: RecognizedTextLine, next: RecognizedTextLine) -> Bool {
+    private static func isAdjacentTextLine(
+        previous: RecognizedTextLine, next: RecognizedTextLine, maximumHeightRatio: CGFloat
+    ) -> Bool {
         let first = previous.boundingBox
         let second = next.boundingBox
         let minHeight = min(first.height, second.height)
         guard minHeight > 0, first.midY - second.midY >= minHeight * 0.5,
-              max(first.height, second.height) <= minHeight * 1.4 else { return false }
+              max(first.height, second.height) <= minHeight * maximumHeightRatio else { return false }
         return OCRService.shouldJoinParagraph(previous: previous, next: next)
     }
 

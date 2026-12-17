@@ -1557,6 +1557,529 @@ extension SentenceReadingCardTests {
         XCTAssertNil(OverlayState.paragraphLoading.wordForRegionReselection)
     }
 
+    private func imageFixture() throws -> CGImage {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 400, height: 200, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 400, height: 100))
+        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 100, width: 400, height: 100))
+        return try XCTUnwrap(context.makeImage())
+    }
+
+    func testImageCropUsesTheSamePixelsAsTheRetinaScreenSelection() throws {
+        let image = try imageFixture()
+        let capture = CGRect(x: -200, y: 20, width: 200, height: 100)
+        let top = CGRect(x: 0.25, y: 0.75, width: 0.5, height: 0.25)
+        let region = try XCTUnwrap(ImageTranslationRegion(image: image, captureRect: capture, selection: top))
+        XCTAssertEqual(region.screenRect, CGRect(x: -150, y: 95, width: 100, height: 25))
+        XCTAssertEqual(region.image.width, 200)
+        XCTAssertEqual(region.image.height, 50)
+        let pixel = try XCTUnwrap(NSBitmapImageRep(cgImage: region.image).colorAt(x: 2, y: 2)?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(pixel.redComponent, 0.9)
+        XCTAssertLessThan(pixel.blueComponent, 0.1)
+        let padded = try XCTUnwrap(ImageTranslationRegion(
+            image: image, captureRect: capture, selection: top, padding: 4
+        ))
+        XCTAssertEqual(padded.screenRect, CGRect(x: -152, y: 93, width: 104, height: 27))
+        XCTAssertEqual(padded.relativeBox(top).maxY, 1, accuracy: 0.0001)
+        XCTAssertEqual(padded.relativeBox(top).minX, 4.0 / 208, accuracy: 0.0001)
+        let manual = try XCTUnwrap(ImageTranslationRegion(image: image, captureRect: capture))
+        XCTAssertTrue(manual.image === image)
+        XCTAssertEqual(manual.relativeBox(top), top)
+    }
+
+    func testLocalImageBlocksPreserveReadingOrderListMarkersAndWrappedSentences() async throws {
+        let region = try XCTUnwrap(ImageTranslationRegion(image: imageFixture(), captureRect: .zero))
+        func line(_ text: String, _ y: CGFloat, x: CGFloat = 0.1) -> RecognizedTextLine {
+            .init(text: text, boundingBox: CGRect(x: x, y: y, width: 0.35, height: 0.06))
+        }
+        let plan = LocalImageTranslation(region: region, lines: [
+            line("Close", 0.9, x: 0.5), line("Open", 0.9), line("Settings", 0.82),
+            line("Download language packs for", 0.74), line("offline use.", 0.66),
+            line("• Check for updates", 0.58), line("86 GB", 0.5), line("⌘K", 0.4),
+            line("https://example.com", 0.3), line(" ", 0.2), line("a@example.com", 0.1),
+        ])
+        XCTAssertEqual(plan.texts, [
+            "Open", "Close", "Settings", "Download language packs for offline use.", "Check for updates",
+        ])
+        let result = try await plan.applying(["打开", "关闭", "设置", "下载一个离线语言包。", "检查更新"])
+        guard case .text(let text) = result else { return XCTFail("Cannot safely repaint blank backgrounds") }
+        XCTAssertEqual(text, "打开\n关闭\n设置\n下载一个离线语言包。\n• 检查更新")
+    }
+
+    func testImageParagraphIgnoresAdjacentTableAndChecksNumbersAcrossWraps() async throws {
+        let region = try XCTUnwrap(ImageTranslationRegion(image: imageFixture(), captureRect: .zero))
+        let body = [
+            "Based on Qwen 3.8 27B, Loyal 6GB is ~9x smaller than",
+            "full-precision Qwen while improving its performance on",
+            "personal assistant tasks...",
+        ]
+        // Vision gave the first two aligned lines a height ratio of 1.42 on the Loyal screenshot.
+        let plan = LocalImageTranslation(region: region, lines: [
+            .init(text: body[0], boundingBox: CGRect(x: 0.28, y: 0.73, width: 0.68, height: 0.1065)),
+            .init(text: "Score", boundingBox: CGRect(x: 0.06, y: 0.70, width: 0.13, height: 0.06)),
+            .init(text: body[1], boundingBox: CGRect(x: 0.28, y: 0.647, width: 0.69, height: 0.075)),
+            .init(text: "75.9", boundingBox: CGRect(x: 0.06, y: 0.61, width: 0.10, height: 0.05)),
+            .init(text: body[2], boundingBox: CGRect(x: 0.28, y: 0.55, width: 0.33, height: 0.078)),
+        ])
+        let paragraph = body.joined(separator: " ")
+        XCTAssertEqual(plan.texts, [paragraph, "Score"])
+        let translated = "Loyal 6 GB 基于 Qwen 3.8 27B，比全精度版本\n小约 9 倍，并提升了个人助手任务的表现。"
+        func apply(_ text: String) async throws -> LocalImageTranslation.Result {
+            try await plan.applying(plan.texts.map { $0 == paragraph ? text : $0 })
+        }
+        // The solid fixture has no glyphs to erase, so inspect the validated text.
+        guard case .text(let result) = try await apply(translated) else {
+            return XCTFail("A number may move within its paragraph")
+        }
+        XCTAssertTrue(result.contains(translated))
+        for invalid in ["", "8 GB", "6 MB", "6 GB 6 GB"] {
+            guard case .changedValue = try await apply(translated.replacingOccurrences(of: "6 GB", with: invalid)) else {
+                return XCTFail("Accepted an altered or duplicated measurement: \(invalid)")
+            }
+        }
+    }
+
+    func testChineseLineSplitAtACommaReflowsWithTheRestOfItsParagraph() throws {
+        let region = try XCTUnwrap(ImageTranslationRegion(image: imageFixture(), captureRect: .zero))
+        let left = RecognizedTextLine(text: "刚进入职场就使用 AI 写代码，",
+                                      boundingBox: CGRect(x: 0.05, y: 0.7, width: 0.46, height: 0.1))
+        let right = RecognizedTextLine(text: "想了解以前大家是如何",
+                                       boundingBox: CGRect(x: 0.5, y: 0.72, width: 0.43, height: 0.09))
+        let end = RecognizedTextLine(text: "手写代码的。",
+                                     boundingBox: CGRect(x: 0.05, y: 0.57, width: 0.24, height: 0.1))
+        let plan = LocalImageTranslation(region: region, lines: [right, end, left])
+        XCTAssertEqual(plan.texts, [left.text + right.text + end.text])
+
+        var adjacent = right
+        adjacent.boundingBox.origin.x = 0.56
+        let columns = LocalImageTranslation(region: region, lines: [left, adjacent])
+        XCTAssertEqual(columns.texts.count, 2)
+    }
+
+    func testImageColumnsWrapSeparatelyAndCannotExchangeNumbers() async throws {
+        let region = try XCTUnwrap(ImageTranslationRegion(image: imageFixture(), captureRect: .zero))
+        func line(_ text: String, _ x: CGFloat, _ y: CGFloat) -> RecognizedTextLine {
+            .init(text: text, boundingBox: CGRect(x: x, y: y, width: 0.38, height: 0.08))
+        }
+        let plan = LocalImageTranslation(region: region, lines: [
+            line("The first model needs", 0.03, 0.8), line("The second model needs", 0.58, 0.79),
+            line("6 GB of memory.", 0.03, 0.7), line("8 GB of memory.", 0.58, 0.69),
+        ])
+        XCTAssertEqual(plan.texts, [
+            "The first model needs 6 GB of memory.", "The second model needs 8 GB of memory.",
+        ])
+        let swapped = plan.texts.map { $0.contains("6 GB") ? "第一个模型需要 8 GB。" : "第二个模型需要 6 GB。" }
+        guard case .changedValue = try await plan.applying(swapped) else {
+            return XCTFail("Numbers must stay in their own paragraph")
+        }
+    }
+
+    func testNarrowGutterAndDatedBylineDoNotJoinOrHideNeighboringColumn() throws {
+        let region = try XCTUnwrap(ImageTranslationRegion(image: imageFixture(), captureRect: .zero))
+        func line(_ text: String, _ x: CGFloat, _ y: CGFloat) -> RecognizedTextLine {
+            .init(text: text, boundingBox: CGRect(x: x, y: y, width: 0.44, height: 0.08))
+        }
+        for (byline, heading): (CGFloat, CGFloat) in [(0.03, 0.52), (0.52, 0.03)] {
+            let plan = LocalImageTranslation(region: region, lines: [
+                line("Someone reposted", byline, 0.91),
+                .init(text: "•••", boundingBox: CGRect(x: 0.9, y: 0.83, width: 0.05, height: 0.05)),
+                line("@example • Dec 16", byline, 0.81), line("Overview", heading, 0.81),
+                line("Read the instructions", 0.03, 0.69), line("compare the results", 0.52, 0.69),
+                line("before starting.", 0.03, 0.59), line("after calibration.", 0.52, 0.59),
+            ])
+            XCTAssertEqual(plan.texts, [
+                "Overview", "Read the instructions before starting.", "compare the results after calibration.",
+            ])
+        }
+    }
+
+    func testImageNumberFormattingPreservesSignAndPercent() async throws {
+        let region = try XCTUnwrap(ImageTranslationRegion(image: imageFixture(), captureRect: .zero))
+        let plan = LocalImageTranslation(region: region, lines: [
+            .init(text: "The change was -3.8% after 2 weeks.", boundingBox: .zero),
+        ])
+        guard case .text = try await plan.applying(["２ 周后变化为 −３．８％。"]) else {
+            return XCTFail("Full-width digits and a typographic minus preserve the same measurement")
+        }
+        for invalid in ["３．８％", "−３．８", "＋３．８％", "−３８％"] {
+            guard case .changedValue = try await plan.applying(["２ 周后变化为 \(invalid)。"]) else {
+                return XCTFail("Accepted an altered percentage: \(invalid)")
+            }
+        }
+    }
+
+    func testImageNumberInSameColumnStillSeparatesParagraphs() throws {
+        let region = try XCTUnwrap(ImageTranslationRegion(image: imageFixture(), captureRect: .zero))
+        let plan = LocalImageTranslation(region: region, lines: [
+            .init(text: "The total score is", boundingBox: CGRect(x: 0.1, y: 0.75, width: 0.5, height: 0.1)),
+            .init(text: "42", boundingBox: CGRect(x: 0.1, y: 0.69, width: 0.1, height: 0.05)),
+            .init(text: "compare results", boundingBox: CGRect(x: 0.1, y: 0.58, width: 0.5, height: 0.1)),
+        ])
+        XCTAssertEqual(plan.texts, ["The total score is", "compare results"])
+    }
+
+    func testImageTranslationMatchesMentionsNextToChineseAndPreservesPostMetadata() async throws {
+        let region = try XCTUnwrap(ImageTranslationRegion(image: imageFixture(), captureRect: .zero))
+        func line(_ text: String, _ y: CGFloat, x: CGFloat = 0.1) -> RecognizedTextLine {
+            .init(text: text, boundingBox: CGRect(x: x, y: y, width: 0.3, height: 0.06))
+        }
+        let sentence = "I can easily say @t3dotcodes is much better than both."
+        let plan = LocalImageTranslation(region: region, lines: [
+            line("Someone reposted", 0.9), line("Example", 0.82), line("@example • 3h", 0.82, x: 0.5),
+            line(sentence, 0.74), line("ti", 0.2), line("Q17", 0.2, x: 0.6),
+        ])
+        XCTAssertEqual(plan.texts, [sentence])
+        let translated = "我很容易地说@t3dotcodes比两者好得多。"
+        guard case .text(let text) = try await plan.applying([translated]) else {
+            return XCTFail("A mention adjacent to Chinese is not an email")
+        }
+        XCTAssertEqual(text, translated)
+        for invalid in ["我认为@t3other更好。", "我认为3更好。", "@t3dotcodes和@t3dotcodes"] {
+            guard case .changedValue = try await plan.applying([invalid]) else {
+                return XCTFail("Accepted a changed or duplicated username")
+            }
+        }
+    }
+
+    func testImageTranslationPreservesBylinesOfBothOuterAndQuotedPosts() throws {
+        let region = try XCTUnwrap(ImageTranslationRegion(image: imageFixture(), captureRect: .zero))
+        func line(_ text: String, _ y: CGFloat, x: CGFloat = 0.1) -> RecognizedTextLine {
+            .init(text: text, boundingBox: CGRect(x: x, y: y, width: 0.22, height: 0.05))
+        }
+        let plan = LocalImageTranslation(region: region, lines: [
+            line("Someone reposted", 0.93),
+            line("IntelliJ IDEA, a JetBrains IDE @intellijidea · 2h", 0.85),
+            line("Read the update from @jetbrains.", 0.77),
+            line("JetBrains", 0.57), line("D", 0.58, x: 0.36), line("@jetbrains • 17h", 0.565, x: 0.63),
+            line("After 26 years of building IDEs, we’re redefining them.", 0.49),
+            line("ti", 0.2), line("Q15", 0.2, x: 0.6),
+        ])
+        XCTAssertEqual(plan.texts, [
+            "Read the update from @jetbrains.",
+            "After 26 years of building IDEs, we’re redefining them.",
+        ])
+    }
+
+    func testImageTranslationKeepsOnlyUnsafeBlocksInTheirOriginalLanguage() async throws {
+        let region = try XCTUnwrap(ImageTranslationRegion(image: imageFixture(), captureRect: .zero))
+        let plan = LocalImageTranslation(region: region, lines: [
+            .init(text: "联系@user_2提交问题", boundingBox: CGRect(x: 0, y: 0.8, width: 0.6, height: 0.1)),
+            .init(text: "Email a+2@example.com", boundingBox: CGRect(x: 0, y: 0.5, width: 0.6, height: 0.1)),
+            .init(text: "@user_2", boundingBox: CGRect(x: 0, y: 0.2, width: 0.6, height: 0.1)),
+        ])
+        XCTAssertEqual(plan.texts, ["联系@user_2提交问题", "Email a+2@example.com"])
+        let output = try await plan.applying(["Contact @user_2 to report issues", "邮件发至a+2@other.com"])
+        guard case .text(let text) = output else { return XCTFail("Lost the valid translation") }
+        XCTAssertEqual(text, "Contact @user_2 to report issues\nEmail a+2@example.com")
+        let unchangedAddress = try await plan.applying(["Contact @other_2", "邮件发至a+2@example.com"])
+        guard case .text(let other) = unchangedAddress else { return XCTFail("Lost a valid email address") }
+        XCTAssertEqual(other, "联系@user_2提交问题\n邮件发至a+2@example.com")
+    }
+
+    func testLocalImageBlocksRejectChangedValuesAndMissingText() async throws {
+        let region = try XCTUnwrap(ImageTranslationRegion(image: imageFixture(), captureRect: .zero))
+        let plan = LocalImageTranslation(region: region, lines: [
+            .init(text: "Download 86 GB from https://example.com or press ⌘K", boundingBox: .zero),
+        ])
+        guard case .text = try await plan.applying(["从 https://example.com 下载 86\u{00A0}GB 或按 ⌘K"]) else {
+            return XCTFail("Nonbreaking spaces between a number and unit preserve the value")
+        }
+        for output in ["下载 68 GB https://example.com ⌘K", "下载 86 MB https://example.com ⌘K",
+                       "下载 86 GB https://example.org ⌘K", "下载 86 GB https://example.com ⌘R"] {
+            guard case .changedValue = try await plan.applying([output]) else {
+                return XCTFail("Did not catch a changed value in \(output)")
+            }
+        }
+        for invalid in [[], [" "], ["a", "b"]] {
+            do {
+                _ = try await plan.applying(invalid)
+                XCTFail("Accepted missing or malformed translations")
+            } catch TranslationError.invalidResponse {}
+        }
+    }
+
+    private func prepareImageTranslation(
+        in model: AppModel, provider: SentenceTranslationSource.SourceType = .omlx
+    ) async throws -> (UUID, PendingImageTranslation?) {
+        model.settings.sourceLanguage = "en"
+        model.settings.targetLanguage = "zh-Hans"
+        model.settings.sentenceTranslationPresentationMode = .imageTranslation
+        model.settings.updateImageTranslationSource(provider: .local, isEnabled: true)
+        model.settings.sentenceTranslationSources = [
+            .init(id: UUID(), type: .bing, isEnabled: true),
+            .init(id: UUID(), type: provider, isEnabled: true),
+        ]
+        model.settings.localImageTranslationEngine = provider
+        if provider.isLLMProvider {
+            model.settings.updateLLMProviderConfiguration(
+                for: provider, model: provider == .magpie ? "omlx/Hy-MT3" : "Hy-MT3",
+                baseURL: provider == .magpie ? "https://gateway.example/v1" : "http://127.0.0.1:8000/v1"
+            )
+        }
+        model.openManualTranslation()
+        let id = try XCTUnwrap(model.activeLookupID)
+        let box = CGRect(x: 0.1, y: 0.75, width: 0.7, height: 0.15)
+        let line = RecognizedTextLine(text: "Download settings", boundingBox: box)
+        try await model.performImageSentenceTranslation(
+            image: imageFixture(), captureRect: CGRect(x: 100, y: 100, width: 400, height: 200),
+            selection: .init(text: line.text, lines: [line], boundingBox: box), lookupID: id
+        )
+        if case .paragraphResult(let content) = model.overlayState {
+            let pending = try XCTUnwrap(content.pendingImage, "Only a send preview may open a panel")
+            XCTAssertTrue(model.overlayWindowController.isVisible)
+            XCTAssertEqual(model.activeInPlaceImageTranslationContent?.state, .awaitingConfirmation)
+            return (id, pending)
+        }
+        XCTAssertEqual(model.overlayState, .idle)
+        XCTAssertFalse(model.overlayWindowController.isVisible)
+        return (id, nil)
+    }
+
+    private func imageResult(in model: AppModel) async throws -> InPlaceImageTranslationContent {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while model.activeInPlaceImageTranslationContent?.state == .loading, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(model.overlayState, .idle)
+        XCTAssertFalse(model.overlayWindowController.isVisible)
+        let result = try XCTUnwrap(model.activeInPlaceImageTranslationContent)
+        XCTAssertNotEqual(result.state, .loading)
+        XCTAssertNotEqual(result.state, .awaitingConfirmation)
+        return result
+    }
+
+    func testImageLookupWithoutCapturePermissionDoesNotOpenManualInput() throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        model.settings.sentenceTranslationPresentationMode = .imageTranslation
+        model.settings.ocrSentenceTranslationEnabled = true
+        // PermissionManager starts ungranted. No async refresh or capture runs during this gesture.
+        XCTAssertFalse(model.permissions.status.screenRecording)
+        for mode in DoubleTapSentenceTranslationMode.allCases {
+            model.settings.doubleTapSentenceTranslationMode = mode
+            model.handleHotkeyTrigger()
+            model.handleHotkeyDoubleTap()
+            model.handlePersistentSentenceOverlayRelease()
+            let warning = try XCTUnwrap(model.activeInPlaceImageTranslationContent)
+            XCTAssertEqual(warning.state, .failed(L("Enable Screen Recording")))
+            XCTAssertFalse(warning.sourceRect.isEmpty)
+            XCTAssertEqual(model.overlayState, .idle)
+            XCTAssertFalse(model.overlayWindowController.isVisible)
+            XCTAssertTrue(model.isParagraphOverlayPinned)
+            model.dismissOverlay()
+            XCTAssertNil(model.activeInPlaceImageTranslationContent)
+        }
+    }
+
+    func testImageWithoutTextStaysInPlaceAndDismissedLookupCannotReopenIt() async throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        model.settings.sentenceTranslationPresentationMode = .imageTranslation
+        model.settings.updateImageTranslationSource(provider: .local, isEnabled: true)
+        model.settings.sentenceTranslationSources = [.init(id: UUID(), type: .native, isEnabled: true)]
+        model.settings.localImageTranslationEngine = .native
+        model.openManualTranslation()
+        let id = try XCTUnwrap(model.activeLookupID)
+        let rect = CGRect(x: 100, y: 100, width: 400, height: 200)
+        let empty = RecognizedParagraph(text: "", lines: [], boundingBox: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let image = try imageFixture()
+        await model.performImageSentenceTranslation(image: image, captureRect: rect, selection: empty, lookupID: id)
+        let result = try await imageResult(in: model)
+        XCTAssertEqual(result.sourceRect, rect)
+        XCTAssertEqual(result.state, .failed(L("No text detected")))
+        model.settings.targetLanguage = model.settings.targetLanguage == "fr" ? "de" : "fr"
+        XCTAssertNil(model.activeLookupID)
+        XCTAssertNil(model.activeInPlaceImageTranslationContent)
+        await model.performImageSentenceTranslation(image: image, captureRect: rect, selection: empty, lookupID: id)
+        XCTAssertNil(model.activeInPlaceImageTranslationContent)
+        XCTAssertFalse(model.overlayWindowController.isVisible)
+    }
+
+    func testMagpieTranslatesImageTextImmediatelyEvenWithParallelSentenceRequests() async throws {
+        let model = try makeModel()
+        model.settings.requestsSentenceTranslationsInParallel = true
+        let observation = model.$overlayState.sink { state in
+            if case .paragraphResult(let content) = state {
+                XCTAssertNil(content.pendingImage, "Magpie should never present a confirmation card")
+            }
+        }
+        LLMProviderCredentialStore.setTestAPIKeyOverride("", for: .magpie)
+        defer {
+            observation.cancel()
+            model.dismissOverlay()
+            LLMProviderCredentialStore.clearTestAPIKeyOverrides()
+            MockLLMURLProtocol.requestHandler = nil
+        }
+        var requests = 0
+        MockLLMURLProtocol.requestHandler = { request in
+            requests += 1
+            XCTAssertEqual(request.url?.absoluteString, "https://gateway.example/v1/chat/completions")
+            let body = try request.jsonBody()
+            XCTAssertEqual(body["model"] as? String, "omlx/Hy-MT3")
+            let messages = try XCTUnwrap(body["messages"] as? [[String: String]])
+            let prompt = try XCTUnwrap(messages.last?["content"])
+            XCTAssertTrue(prompt.contains("Download settings"))
+            XCTAssertFalse(prompt.contains("data:image/"))
+            let response = try XCTUnwrap(HTTPURLResponse(
+                url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil
+            ))
+            return (response, Data(#"{"choices":[{"message":{"content":"[{\"id\":0,\"text\":\"下载设置\"}]"}}]}"#.utf8))
+        }
+
+        // Blank source pixels cannot be erased. Keep the verified text within this selection.
+        let (_, pending) = try await prepareImageTranslation(in: model, provider: .magpie)
+        XCTAssertEqual(model.settings.initialSentenceTranslationSources.map(\.type), [.bing, .magpie])
+        XCTAssertEqual(requests, 1)
+        XCTAssertNil(pending)
+        let result = try await imageResult(in: model)
+        guard case .text("下载设置", let colors) = result.state else {
+            return XCTFail("Expected the validated text in the selected region")
+        }
+        // The fixture draws sRGB red into the display's RGB profile.
+        let background = try XCTUnwrap(colors?.background.components)
+        XCTAssertGreaterThan(background[0], 0.9)
+        XCTAssertLessThan(background[2], 0.1, "Use the red selection, not the blue part below it")
+        XCTAssertEqual(result.sourceRect, CGRect(x: 136, y: 246, width: 288, height: 38))
+
+        model.settings.localQueriesOnly = true
+        let (_, blocked) = try await prepareImageTranslation(in: model, provider: .magpie)
+        XCTAssertNil(blocked)
+        XCTAssertEqual(requests, 1)
+        let warning = try await imageResult(in: model)
+        guard case .failed = warning.state else { return XCTFail("Expected a privacy warning") }
+        XCTAssertEqual(warning.sourceRect, result.sourceRect)
+    }
+
+    func testImageModelWaitsForConfirmationThenReusesTranslationWhenRenderingIsUnsafe() async throws {
+        let provider = SentenceTranslationSource.SourceType.omlx
+        let model = try makeModel()
+        model.settings.requestsSentenceTranslationsInParallel = false
+        LLMProviderCredentialStore.setTestAPIKeyOverride("", for: provider)
+        defer {
+            model.dismissOverlay()
+            LLMProviderCredentialStore.clearTestAPIKeyOverrides()
+            MockLLMURLProtocol.requestHandler = nil
+        }
+        MockLLMURLProtocol.requestHandler = { _ in
+            XCTFail("Unexpected request before confirmation")
+            throw URLError(.cancelled)
+        }
+        let (id, card) = try await prepareImageTranslation(in: model, provider: provider)
+        XCTAssertEqual(model.settings.initialSentenceTranslationSources.map(\.type), [.bing])
+        let pending = try XCTUnwrap(card)
+        guard case .text(let plan, let service) = pending.payload else { return XCTFail("Expected text") }
+        XCTAssertEqual(plan.texts, ["Download settings"])
+        XCTAssertEqual(service.provider, provider)
+        let configuration = try XCTUnwrap(service.configuration)
+        XCTAssertEqual(configuration, model.settings.llmProviderConfiguration(for: provider))
+        XCTAssertTrue(pending.canSend(using: model.settings, lookupID: id))
+        XCTAssertFalse(pending.canSend(using: model.settings, lookupID: UUID()))
+        let received = expectation(description: "One confirmed request")
+        received.assertForOverFulfill = true
+        MockLLMURLProtocol.requestHandler = { request in
+            XCTAssertEqual(request.url?.absoluteString, configuration.baseURL + "/chat/completions")
+            let body = try request.jsonBody()
+            XCTAssertEqual(body["model"] as? String, configuration.model)
+            let messages = try XCTUnwrap(body["messages"] as? [[String: String]])
+            XCTAssertTrue(messages.last?["content"]?.contains("Download settings") == true)
+            let response = try XCTUnwrap(HTTPURLResponse(
+                url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil
+            ))
+            received.fulfill()
+            return (response, Data(#"{"choices":[{"message":{"content":"[{\"id\":0,\"text\":\"下载设置\"}]"}}]}"#.utf8))
+        }
+        model.confirmImageTranslation(id: id)
+        model.confirmImageTranslation(id: id)
+        await fulfillment(of: [received], timeout: 3)
+        let result = try await imageResult(in: model)
+        XCTAssertEqual(result.sourceRect, pending.rect)
+        guard case .text("下载设置", .some) = result.state else {
+            return XCTFail("The confirmed translation should use the captured background")
+        }
+    }
+
+    func testWebImagePreviewCannotBeSentAfterServiceSwitchDisableOrLocalOnlyMode() async throws {
+        let model = try makeModel()
+        defer {
+            model.dismissOverlay()
+            MockLLMURLProtocol.requestHandler = nil
+        }
+        MockLLMURLProtocol.requestHandler = { _ in
+            XCTFail("A stale preview must not send text to any provider")
+            throw URLError(.cancelled)
+        }
+        let (id, card) = try await prepareImageTranslation(in: model, provider: .google)
+        let pending = try XCTUnwrap(card)
+        guard case .text(_, let service) = pending.payload else { return XCTFail("Expected a text preview") }
+        XCTAssertEqual(service.provider, .google)
+        XCTAssertNil(service.configuration)
+        XCTAssertTrue(pending.canSend(using: model.settings, lookupID: id))
+        model.settings.localImageTranslationEngine = .bing
+        XCTAssertFalse(pending.canSend(using: model.settings, lookupID: id))
+        model.settings.localImageTranslationEngine = .google
+        model.settings.sentenceTranslationSources[1].isEnabled = false
+        XCTAssertFalse(pending.canSend(using: model.settings, lookupID: id))
+        model.confirmImageTranslation(id: id)
+        XCTAssertEqual(model.settings.localImageTranslationEngine, .google)
+        let blocked = try await imageResult(in: model)
+        guard case .failed = blocked.state else {
+            return XCTFail("A disabled service must prompt for a new selection")
+        }
+        XCTAssertEqual(blocked.sourceRect, pending.rect)
+        model.settings.sentenceTranslationSources[1].isEnabled = true
+        model.settings.localQueriesOnly = true
+        XCTAssertFalse(pending.canSend(using: model.settings, lookupID: id))
+        let (_, localOnly) = try await prepareImageTranslation(in: model, provider: .google)
+        XCTAssertNil(localOnly)
+        let warning = try await imageResult(in: model)
+        guard case .failed = warning.state else { return XCTFail("Expected a privacy warning") }
+    }
+
+    func testRejectedImageTranslationKeepsTheSourceAndShowsAnInPlaceWarning() async throws {
+        let model = try makeModel()
+        model.settings.hideOriginalTextInSentenceOverlay = true
+        LLMProviderCredentialStore.setTestAPIKeyOverride("", for: .omlx)
+        defer {
+            model.dismissOverlay()
+            LLMProviderCredentialStore.clearTestAPIKeyOverrides()
+            MockLLMURLProtocol.requestHandler = nil
+        }
+        let (id, card) = try await prepareImageTranslation(in: model)
+        let pending = try XCTUnwrap(card)
+        MockLLMURLProtocol.requestHandler = { request in
+            let response = try XCTUnwrap(HTTPURLResponse(
+                url: try XCTUnwrap(request.url), statusCode: 200, httpVersion: nil, headerFields: nil
+            ))
+            return (response, Data(#"{"choices":[{"message":{"content":"[{\"id\":0,\"text\":\"下载设置 123\"}]"}}]}"#.utf8))
+        }
+        model.confirmImageTranslation(id: id)
+        let result = try await imageResult(in: model)
+        XCTAssertEqual(result.sourceRect, pending.rect)
+        XCTAssertEqual(result.state, .failed(L("The translation changed a number, link, username or shortcut. Check the original text.")))
+    }
+
+    func testImagePreviewCannotBeSentAfterPrivacyOrDestinationChanges() async throws {
+        let model = try makeModel()
+        defer { model.dismissOverlay() }
+        let (id, card) = try await prepareImageTranslation(in: model)
+        let pending = try XCTUnwrap(card)
+        model.settings.updateLLMProviderConfiguration(for: .omlx, model: "Hy-MT3", baseURL: "https://example.com")
+        XCTAssertFalse(pending.canSend(using: model.settings, lookupID: id))
+        model.settings.updateLLMProviderConfiguration(for: .omlx, model: "Hy-MT3", baseURL: "http://127.0.0.1:8000/v1")
+        model.settings.localQueriesOnly = true
+        XCTAssertFalse(pending.canSend(using: model.settings, lookupID: id))
+        model.confirmImageTranslation(id: id)
+        let (_, blocked) = try await prepareImageTranslation(in: model)
+        XCTAssertNil(blocked)
+        let result = try await imageResult(in: model)
+        guard case .failed(let message) = result.state else { return XCTFail("Expected a privacy warning") }
+        XCTAssertFalse(message.isEmpty)
+    }
+
     func testImagePreviewSurvivesReleaseDuringCaptureAndEscapeClearsTheRequest() throws {
         let model = try makeModel()
         defer { model.dismissOverlay() }
@@ -1573,8 +2096,8 @@ extension SentenceReadingCardTests {
         XCTAssertFalse(model.overlayWindowController.isVisible)
         var preview = ParagraphOverlayContent(translationState: .failed(""), showsNativeTranslation: false)
         preview.pendingImage = PendingImageTranslation(
-            id: id, data: Data(), rect: rect, languages: .fixed(sourceIdentifier: "en", targetIdentifier: "fr"),
-            configuration: model.settings.imageTranslationProviderConfiguration(for: .baidu)
+            id: id, rect: rect, languages: .fixed(sourceIdentifier: "en", targetIdentifier: "fr"),
+            payload: .image(Data(), model.settings.imageTranslationProviderConfiguration(for: .baidu))
         )
         model.updateOverlay(state: .paragraphResult(preview))
         XCTAssertTrue(model.overlayWindowController.isVisible)
@@ -1822,9 +2345,10 @@ extension SentenceReadingCardTests {
         settings.updateImageTranslationSource(provider: .baidu, isEnabled: true)
         model.openManualTranslation()
         let id = try XCTUnwrap(model.activeLookupID)
-        let image = PendingImageTranslation(id: id, data: Data([0]), rect: .zero,
-                                           languages: .fixed(sourceIdentifier: "en", targetIdentifier: "fr"),
-                                           configuration: settings.imageTranslationProviderConfiguration(for: .baidu))
+        let image = PendingImageTranslation(
+            id: id, rect: .zero, languages: .fixed(sourceIdentifier: "en", targetIdentifier: "fr"),
+            payload: .image(Data([0]), settings.imageTranslationProviderConfiguration(for: .baidu))
+        )
         XCTAssertTrue(image.canSend(using: settings, lookupID: id))
         XCTAssertFalse(image.canSend(using: settings, lookupID: UUID()))
         settings.localQueriesOnly = true

@@ -200,12 +200,12 @@ struct TranslationBridgeView: View {
                             let rhsIndex = Int(rhs.clientIdentifier ?? "") ?? Int.max
                             return lhsIndex < rhsIndex
                         }
-                        let translatedTexts = sortedResponses.map(\.targetText)
-
-                        guard translatedTexts.count == texts.count else {
+                        guard sortedResponses.count == texts.count,
+                              sortedResponses.enumerated().allSatisfy({ $0.element.clientIdentifier == String($0.offset) }) else {
                             throw TranslationError.invalidResponse
                         }
 
+                        let translatedTexts = sortedResponses.map(\.targetText)
                         bridge.finishActiveRequest(id: request.id, result: .success(.batch(translatedTexts)))
                     }
                 } catch {
