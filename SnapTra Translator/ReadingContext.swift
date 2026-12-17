@@ -184,8 +184,46 @@ nonisolated struct WordReadingContext: Equatable, Sendable {
     }
 }
 
+extension OCRRecognitionFailure {
+    @MainActor
+    var message: String {
+        switch self {
+        case .busy:
+            return L("Text recognition is busy. Please try again.")
+        case .timedOut:
+            return L("Text recognition timed out. Please try again.")
+        case .failed:
+            return L("Text recognition failed. Please try again.")
+        }
+    }
+}
+
 enum ManualEntryReason: Equatable {
-    case menu, noText, noWord, captureFailed, recognitionFailed, permission
+    case menu, noText, noWord, captureFailed
+    case recognitionFailed
+    case recognitionBusy
+    case recognitionTimedOut
+    case permission
+
+    init(recognition failure: OCRRecognitionFailure) {
+        switch failure {
+        case .busy:
+            self = .recognitionBusy
+        case .timedOut:
+            self = .recognitionTimedOut
+        case .failed:
+            self = .recognitionFailed
+        }
+    }
+
+    var isRetryableFailure: Bool {
+        switch self {
+        case .captureFailed, .recognitionFailed, .recognitionBusy, .recognitionTimedOut:
+            return true
+        case .menu, .noText, .noWord, .permission:
+            return false
+        }
+    }
 
     var message: String? {
         switch self {
@@ -194,6 +232,8 @@ enum ManualEntryReason: Equatable {
         case .noWord: return L("No word detected")
         case .captureFailed: return L("Capture failed")
         case .recognitionFailed: return L("Text recognition failed. Please try again.")
+        case .recognitionBusy: return L("Text recognition is busy. Please try again.")
+        case .recognitionTimedOut: return L("Text recognition timed out. Please try again.")
         case .permission: return L("Enable Screen Recording")
         }
     }

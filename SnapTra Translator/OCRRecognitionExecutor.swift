@@ -15,6 +15,38 @@ nonisolated enum OCRExecutionError: Error, Equatable {
     case unsupportedFastLanguage
 }
 
+nonisolated enum OCRRecognitionFailure: Equatable, Sendable {
+    case busy(OCRRecognitionMode)
+    case timedOut(OCRRecognitionMode)
+    case failed
+
+    init(_ error: Error) {
+        guard let executionError = error as? OCRExecutionError else {
+            self = .failed
+            return
+        }
+        switch executionError {
+        case .busy(let mode):
+            self = .busy(mode)
+        case .timedOut(let mode):
+            self = .timedOut(mode)
+        case .unsupportedFastLanguage:
+            self = .failed
+        }
+    }
+
+    var diagnosticReason: String {
+        switch self {
+        case .busy(let mode):
+            return "busy(\(mode.rawValue))"
+        case .timedOut(let mode):
+            return "timedOut(\(mode.rawValue))"
+        case .failed:
+            return "failed"
+        }
+    }
+}
+
 /// Cancellation ends the caller's wait even when Vision ignores request.cancel().
 /// The physical worker slot remains occupied until the framework actually exits.
 nonisolated final class OCRRequestCancellation: @unchecked Sendable {

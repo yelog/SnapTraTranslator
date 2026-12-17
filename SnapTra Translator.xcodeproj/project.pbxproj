@@ -27,6 +27,7 @@
 		E1A666666666666666666666 /* OCRRecognitionExecutorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B666666666666666666666 /* OCRRecognitionExecutorTests.swift */; };
 		E1A777777777777777777777 /* PermissionGuideLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B777777777777777777777 /* PermissionGuideLayoutTests.swift */; };
 		E1A888888888888888888888 /* PermissionGuideTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B888888888888888888888 /* PermissionGuideTests.swift */; };
+		E1A999999999999999999999 /* AccessibilityTextSelectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1B999999999999999999999 /* AccessibilityTextSelectionTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -61,6 +62,7 @@
 		E1B666666666666666666666 /* OCRRecognitionExecutorTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OCRRecognitionExecutorTests.swift; sourceTree = "<group>"; };
 		E1B777777777777777777777 /* PermissionGuideLayoutTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PermissionGuideLayoutTests.swift; sourceTree = "<group>"; };
 		E1B888888888888888888888 /* PermissionGuideTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PermissionGuideTests.swift; sourceTree = "<group>"; };
+		E1B999999999999999999999 /* AccessibilityTextSelectionTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AccessibilityTextSelectionTests.swift; sourceTree = "<group>"; };
 		E1D111111111111111111111 /* SnapTra Translator Direct.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; name = "SnapTra Translator Direct.app"; path = "SnapTra Translator.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -133,6 +135,7 @@
 		3DFC401EADC873869CDA871C /* SnapTra TranslatorTests */ = {
 			isa = PBXGroup;
 			children = (
+				E1B999999999999999999999 /* AccessibilityTextSelectionTests.swift */,
 				30A44B0926B6F7D5AB8C4031 /* CaptureExclusionRegistryTests.swift */,
 				4D1C751B70E94ABC9BCA765A /* LookupPerformanceTests.swift */,
 				1BC1D9ED0A1A4609A236359B /* SelectedTextPerformanceTests.swift */,
@@ -341,6 +344,7 @@
 				E1A333333333333333333333 /* ParagraphOverlayLayoutTests.swift in Sources */,
 				E1A777777777777777777777 /* PermissionGuideLayoutTests.swift in Sources */,
 				E1A888888888888888888888 /* PermissionGuideTests.swift in Sources */,
+				E1A999999999999999999999 /* AccessibilityTextSelectionTests.swift in Sources */,
 				4C24F20D53D34AAB80E8CF5A /* SentenceReadingCardTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

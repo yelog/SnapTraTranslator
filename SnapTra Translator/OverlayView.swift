@@ -639,7 +639,7 @@ struct OverlayView: View {
                             .padding(.horizontal, paragraphTextHorizontalPadding)
                             .padding(.bottom, 8)
                     } else if content.contextWord == nil,
-                              content.entryReason == .captureFailed || content.entryReason == .recognitionFailed {
+                              content.entryReason?.isRetryableFailure == true {
                         Button(L("Retry")) { model.retryWordLookup() }
                             .buttonStyle(.link)
                             .padding(.horizontal, paragraphTextHorizontalPadding)

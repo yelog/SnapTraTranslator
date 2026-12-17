@@ -24,6 +24,12 @@ struct RecognizedParagraph: Equatable {
     var boundingBox: CGRect
 }
 
+struct RecognizedTextFallback: Equatable {
+    let text: String
+    let boundingBox: CGRect
+    let imageParagraph: RecognizedParagraph?
+}
+
 final class OCRService {
     private nonisolated static let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "SnapTraTranslator",
@@ -103,7 +109,7 @@ final class OCRService {
         in image: CGImage,
         language: String,
         normalizedPoint: CGPoint,
-        readHoveredText: () async -> RecognizedTextLine?
+        readHoveredText: () async -> RecognizedTextFallback?
     ) async throws -> ParagraphSelectionResult {
         let recognitionError: Error?
         do {
@@ -114,7 +120,7 @@ final class OCRService {
                 normalizedPoint: normalizedPoint
             )
             switch result {
-            case .english, .textLine:
+            case .english, .textLine, .hoveredText:
                 return result
             case .noText:
                 recognitionError = nil
@@ -129,12 +135,15 @@ final class OCRService {
         let hoveredText = await readHoveredText()
         try Task.checkCancellation()
         if let hoveredText {
-            Self.logger.debug("Cursor paragraph read using accessibility text")
-            return .textLine(hoveredText)
+            Self.logger.debug(
+                "Cursor paragraph read using accessibility text imagePosition=\(hoveredText.imageParagraph != nil, privacy: .public)"
+            )
+            return .hoveredText(hoveredText)
         }
 
         guard let recognitionError else { return .noText }
         guard OCRRecognitionExecutor.isEngineFailure(recognitionError) else { throw recognitionError }
+        Self.logger.notice("Cursor paragraph retrying with fast OCR after accessibility unavailable")
         do {
             return try await recognizeCursorParagraph(
                 in: image,
@@ -144,7 +153,72 @@ final class OCRService {
             )
         } catch OCRExecutionError.unsupportedFastLanguage {
             throw recognitionError
+        } catch {
+            let failure = OCRRecognitionFailure(error)
+            Self.logger.error(
+                "Cursor paragraph fast fallback failed reason=\(failure.diagnosticReason, privacy: .public)"
+            )
+            throw error
         }
+    }
+
+    nonisolated static func makeHoveredTextFallback(
+        from selection: HoveredTextSelection,
+        in captureRect: CGRect
+    ) -> RecognizedTextFallback {
+        let fallbackText = (selection.paragraph?.text ?? selection.text)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard captureRect.width > 0, captureRect.height > 0 else {
+            return RecognizedTextFallback(text: fallbackText, boundingBox: .zero, imageParagraph: nil)
+        }
+
+        let clippedBounds = selection.bounds.intersection(captureRect)
+        let normalizedBounds = clippedBounds.isNull || clippedBounds.isEmpty
+            ? .zero
+            : normalizedScreenRect(clippedBounds, in: captureRect)
+
+        let imageParagraph = selection.paragraph.flatMap { paragraph -> RecognizedParagraph? in
+            let allowedBounds = captureRect.insetBy(dx: -0.5, dy: -0.5)
+            let screenLines = paragraph.lines
+            guard !screenLines.isEmpty,
+                  screenLines.allSatisfy({
+                      HoveredTextParagraphResolver.isFinitePositive($0.bounds)
+                          && allowedBounds.contains($0.bounds)
+                  }) else { return nil }
+
+            let unitRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+            let normalizedLines = screenLines.compactMap { line -> RecognizedTextLine? in
+                let box = normalizedScreenRect(line.bounds, in: captureRect).intersection(unitRect)
+                guard !box.isNull, HoveredTextParagraphResolver.isFinitePositive(box) else { return nil }
+                return RecognizedTextLine(text: line.text, boundingBox: box)
+            }
+            guard normalizedLines.count == screenLines.count, let first = normalizedLines.first else {
+                return nil
+            }
+            let boundingBox = normalizedLines.dropFirst().reduce(first.boundingBox) {
+                $0.union($1.boundingBox)
+            }
+            return RecognizedParagraph(
+                text: paragraph.text,
+                lines: normalizedLines,
+                boundingBox: boundingBox
+            )
+        }
+
+        return RecognizedTextFallback(
+            text: fallbackText,
+            boundingBox: imageParagraph?.boundingBox ?? normalizedBounds,
+            imageParagraph: imageParagraph
+        )
+    }
+
+    nonisolated private static func normalizedScreenRect(_ rect: CGRect, in captureRect: CGRect) -> CGRect {
+        CGRect(
+            x: (rect.minX - captureRect.minX) / captureRect.width,
+            y: (rect.minY - captureRect.minY) / captureRect.height,
+            width: rect.width / captureRect.width,
+            height: rect.height / captureRect.height
+        )
     }
 
     private func recognizeCursorParagraph(
@@ -438,6 +512,8 @@ final class OCRService {
         case english(RecognizedParagraph)
         /// Found OCR text at the cursor position that did not pass paragraph grouping
         case textLine(RecognizedTextLine)
+        /// Accessibility supplied hovered text, with exact image positions when safe to use
+        case hoveredText(RecognizedTextFallback)
         /// No text found at cursor position
         case noText
     }

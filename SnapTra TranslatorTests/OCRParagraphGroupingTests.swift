@@ -287,7 +287,7 @@ final class OCRParagraphGroupingTests: XCTestCase {
         switch result {
         case .textLine(let line):
             XCTAssertEqual(line.text, "新物料维护")
-        case .english, .noText:
+        case .english, .hoveredText, .noText:
             XCTFail("Expected Chinese OCR line under cursor to be selected")
         }
     }

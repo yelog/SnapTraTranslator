@@ -136,27 +136,18 @@ nonisolated final class SelectedTextService: @unchecked Sendable {
     }
 
     @MainActor
-    func hoveredStaticText(request: SelectedTextProbeRequest) async -> (text: String, bounds: CGRect)? {
+    func hoveredTextSelection(request: SelectedTextProbeRequest) async -> HoveredTextSelection? {
         guard let processIdentifier = request.frontmostApplicationProcessIdentifier,
               processIdentifier != ProcessInfo.processInfo.processIdentifier,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == processIdentifier,
               request.hasCurrentScreenConfiguration else { return nil }
 
-        let hoveredText = try? await probeExecutor.execute { [self] cancellation -> (text: String, bounds: CGRect)? in
-            let application = AXUIElementCreateApplication(processIdentifier)
-            configureMessagingTimeout(for: application, timeout: 0.1)
-            guard let hoveredElement = element(
-                at: request.accessibilityPoint,
-                from: application,
-                source: "frontmostApp"
-            ) else {
+        let selection = try? await probeExecutor.execute { [self] cancellation -> HoveredTextSelection? in
+            guard let hit = focusedWindowHit(request: request, cancellation: cancellation) else {
                 return nil
             }
-
+            let hoveredElement = hit.hoveredElement
             try cancellation.checkCancellation()
-            var elementProcessIdentifier: pid_t = 0
-            guard AXUIElementGetPid(hoveredElement, &elementProcessIdentifier) == .success,
-                  elementProcessIdentifier == processIdentifier else { return nil }
             configureMessagingTimeout(for: hoveredElement, timeout: 0.1)
 
             let attributes = [kAXRoleAttribute, kAXValueAttribute, kAXPositionAttribute, kAXSizeAttribute] as CFArray
@@ -164,10 +155,13 @@ nonisolated final class SelectedTextService: @unchecked Sendable {
             guard AXUIElementCopyMultipleAttributeValues(hoveredElement, attributes, [], &rawValues) == .success,
                   let values = rawValues as? [AnyObject], values.count == 4,
                   values[0] as? String == kAXStaticTextRole,
-                  let text = (values[1] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  text.unicodeScalars.contains(where: CharacterSet.letters.contains),
+                  let rawText = values[1] as? String,
                   CFGetTypeID(values[2]) == AXValueGetTypeID(),
                   CFGetTypeID(values[3]) == AXValueGetTypeID() else { return nil }
+            let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, text.unicodeScalars.contains(where: CharacterSet.letters.contains) else {
+                return nil
+            }
 
             var position = CGPoint.zero
             var size = CGSize.zero
@@ -178,12 +172,166 @@ nonisolated final class SelectedTextService: @unchecked Sendable {
 
             let bounds = request.normalizedScreenRect(CGRect(origin: position, size: size))
             guard bounds.contains(request.mouseLocation) else { return nil }
-            return (text, bounds)
+            try cancellation.checkCancellation()
+            let paragraph = try hoveredParagraph(
+                in: hoveredElement,
+                rawText: rawText,
+                elementBounds: bounds,
+                request: request,
+                cancellation: cancellation
+            )
+            debugLog(
+                "hovered static text fallback positioned=\(paragraph != nil) lineCount=\(paragraph?.lines.count ?? 0)"
+            )
+            return HoveredTextSelection(text: text, bounds: bounds, paragraph: paragraph)
         }
 
         guard !Task.isCancelled, request.hasCurrentScreenConfiguration,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == processIdentifier else { return nil }
-        return hoveredText
+        return selection
+    }
+
+    private func hoveredParagraph(
+        in element: AXUIElement,
+        rawText: String,
+        elementBounds: CGRect,
+        request: SelectedTextProbeRequest,
+        cancellation: SelectedTextProbeCancellation
+    ) throws -> HoveredTextParagraph? {
+        let utf16Count = rawText.utf16.count
+        guard let pointerRange = range(at: request.accessibilityPoint, in: element),
+              HoveredTextParagraphResolver.isKnown(pointerRange, utf16Count: utf16Count),
+              let pointerRangeValue = rangeValue(for: pointerRange),
+              let rawPointerBounds = bounds(for: pointerRangeValue, in: element),
+              let pointerBounds = normalizedUsableBounds(rawPointerBounds, request: request),
+              let reportedLine = lineNumber(at: pointerRange.location, in: element) else { return nil }
+
+        try cancellation.checkCancellation()
+        var lineNumbers: [Int] = []
+        for candidate in [reportedLine, reportedLine + 1, reportedLine - 1]
+        where candidate >= 0 && !lineNumbers.contains(candidate) {
+            lineNumbers.append(candidate)
+        }
+
+        var hoveredLine: (number: Int, range: NSRange)?
+        for lineNumber in lineNumbers {
+            try cancellation.checkCancellation()
+            guard let range = lineRange(for: lineNumber, in: element),
+                  HoveredTextParagraphResolver.isKnown(range, utf16Count: utf16Count),
+                  range.location <= pointerRange.location,
+                  NSMaxRange(pointerRange) <= NSMaxRange(range) else { continue }
+            hoveredLine = (lineNumber, range)
+            break
+        }
+        guard let hoveredLine,
+              let hoveredBounds = lineBounds(
+                  for: hoveredLine.range,
+                  in: element,
+                  request: request
+              ) else { return nil }
+
+        let maximumNeighborLines = 4
+        var lines = [HoveredTextParagraphResolver.VisualLine(
+            range: hoveredLine.range,
+            bounds: hoveredBounds
+        )]
+
+        var topRange = hoveredLine.range
+        for offset in 1...maximumNeighborLines {
+            try cancellation.checkCancellation()
+            let number = hoveredLine.number - offset
+            guard number >= 0,
+                  let range = lineRange(for: number, in: element),
+                  HoveredTextParagraphResolver.isKnown(range, utf16Count: utf16Count),
+                  NSMaxRange(range) <= topRange.location,
+                  HoveredTextParagraphResolver.areAdjacentLineRanges(range, topRange, in: rawText),
+                  let bounds = lineBounds(for: range, in: element, request: request) else { break }
+            lines.append(.init(range: range, bounds: bounds))
+            topRange = range
+        }
+
+        var bottomRange = hoveredLine.range
+        for offset in 1...maximumNeighborLines {
+            try cancellation.checkCancellation()
+            let number = hoveredLine.number + offset
+            guard let range = lineRange(for: number, in: element),
+                  HoveredTextParagraphResolver.isKnown(range, utf16Count: utf16Count),
+                  NSMaxRange(bottomRange) <= range.location,
+                  HoveredTextParagraphResolver.areAdjacentLineRanges(bottomRange, range, in: rawText),
+                  let bounds = lineBounds(for: range, in: element, request: request) else { break }
+            lines.append(.init(range: range, bounds: bounds))
+            bottomRange = range
+        }
+
+        return HoveredTextParagraphResolver.resolvedParagraph(
+            rawText: rawText,
+            elementBounds: elementBounds,
+            mouseLocation: request.mouseLocation,
+            pointerRange: pointerRange,
+            pointerBounds: pointerBounds,
+            visualLines: lines
+        )
+    }
+
+    private func normalizedUsableBounds(
+        _ axRect: CGRect,
+        request: SelectedTextProbeRequest
+    ) -> CGRect? {
+        guard HoveredTextParagraphResolver.isFinitePositive(axRect) else { return nil }
+        let bounds = request.normalizedScreenRect(axRect)
+        return HoveredTextParagraphResolver.isFinitePositive(bounds) ? bounds : nil
+    }
+
+    private func lineBounds(
+        for range: NSRange,
+        in element: AXUIElement,
+        request: SelectedTextProbeRequest
+    ) -> CGRect? {
+        guard let value = rangeValue(for: range),
+              let rawBounds = bounds(for: value, in: element) else { return nil }
+        return normalizedUsableBounds(rawBounds, request: request)
+    }
+
+    private func rangeValue(for range: NSRange) -> AXValue? {
+        var cfRange = CFRange(location: range.location, length: range.length)
+        return AXValueCreate(.cfRange, &cfRange)
+    }
+
+    private func lineNumber(at characterIndex: Int, in element: AXUIElement) -> Int? {
+        let parameter = NSNumber(value: characterIndex)
+        var value: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element,
+            kAXLineForIndexParameterizedAttribute as CFString,
+            parameter as CFTypeRef,
+            &value
+        ) == .success, let value, CFGetTypeID(value) == CFNumberGetTypeID() else { return nil }
+
+        let number = unsafeBitCast(value, to: CFNumber.self)
+        var line: Int64 = 0
+        guard CFNumberGetValue(number, .longLongType, &line),
+              line >= 0, line <= Int64(Int.max) else { return nil }
+        return Int(line)
+    }
+
+    private func lineRange(for lineNumber: Int, in element: AXUIElement) -> NSRange? {
+        let parameter = NSNumber(value: lineNumber)
+        var value: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element,
+            kAXRangeForLineParameterizedAttribute as CFString,
+            parameter as CFTypeRef,
+            &value
+        ) == .success, let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+
+        let axValue = unsafeBitCast(value, to: AXValue.self)
+        guard AXValueGetType(axValue) == .cfRange else { return nil }
+        var range = CFRange()
+        guard AXValueGetValue(axValue, .cfRange, &range),
+              range.location >= 0, range.length > 0,
+              let location = Int(exactly: range.location),
+              let length = Int(exactly: range.length) else { return nil }
+        return NSRange(location: location, length: length)
     }
 
     @MainActor

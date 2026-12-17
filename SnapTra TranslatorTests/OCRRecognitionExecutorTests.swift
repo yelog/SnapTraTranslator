@@ -111,18 +111,23 @@ final class OCRRecognitionExecutorTests: XCTestCase {
         let stub = OCRRecognizerStub { _, _, _, _ in [] }
         let service = OCRService(recognitionExecutor: stub.executor())
         let bounds = CGRect(x: 0.10, y: 0.56, width: 0.33, height: 0.04)
-        let expectedLine = RecognizedTextLine(text: "这篇帖子有多少个赞？", boundingBox: bounds)
+        let fallback = RecognizedTextFallback(
+            text: "这篇帖子有多少个赞？",
+            boundingBox: bounds,
+            imageParagraph: nil
+        )
 
         let selection = try await service.recognizeCursorParagraph(
             in: makeImage(),
             language: "en",
             normalizedPoint: CGPoint(x: bounds.midX, y: bounds.midY)
-        ) { expectedLine }
+        ) { fallback }
 
-        guard case .textLine(let line) = selection else {
+        guard case .hoveredText(let result) = selection else {
             return XCTFail("Expected the hovered text when accurate OCR finds no line at the cursor")
         }
-        XCTAssertEqual(line, expectedLine)
+        XCTAssertEqual(result, fallback)
+        XCTAssertNil(result.imageParagraph)
         XCTAssertEqual(stub.modes, [.accurate])
     }
 
@@ -130,19 +135,134 @@ final class OCRRecognitionExecutorTests: XCTestCase {
         let stub = OCRRecognizerStub { _, _, _, _ in throw Self.engineFailure }
         let service = OCRService(recognitionExecutor: stub.executor())
         let bounds = CGRect(x: 0.10, y: 0.56, width: 0.33, height: 0.04)
-        let expectedLine = RecognizedTextLine(text: "这篇帖子有多少个赞？", boundingBox: bounds)
+        let paragraph = RecognizedParagraph(
+            text: "这篇帖子有多少个赞？",
+            lines: [.init(text: "这篇帖子有多少个赞？", boundingBox: bounds)],
+            boundingBox: bounds
+        )
+        let fallback = RecognizedTextFallback(
+            text: paragraph.text,
+            boundingBox: bounds,
+            imageParagraph: paragraph
+        )
 
         let selection = try await service.recognizeCursorParagraph(
             in: makeImage(),
             language: "en",
             normalizedPoint: CGPoint(x: bounds.midX, y: bounds.midY)
-        ) { expectedLine }
+        ) { fallback }
 
-        guard case .textLine(let line) = selection else {
+        guard case .hoveredText(let result) = selection else {
             return XCTFail("Expected the text at the cursor when Vision is unavailable")
         }
-        XCTAssertEqual(line, expectedLine)
+        XCTAssertEqual(result, fallback)
+        XCTAssertEqual(result.imageParagraph, paragraph)
         XCTAssertEqual(stub.modes, [.accurate])
+    }
+
+    func testCursorParagraphUsesAccessibilityTextWhenAccurateLaneIsBusy() async throws {
+        let started = expectation(description: "Accurate worker started")
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let stub = OCRRecognizerStub { _, _, mode, _ in
+            if mode == .accurate {
+                started.fulfill()
+                _ = release.wait(timeout: .now() + 3)
+            }
+            return []
+        }
+        let executor = stub.executor(accurateTimeout: 10)
+        let image = try makeImage()
+        let stalled = Task {
+            try await executor.recognize(in: image, language: "en", mode: .accurate)
+        }
+        await fulfillment(of: [started], timeout: 2)
+
+        let fallback = RecognizedTextFallback(
+            text: "btw for all these cli type things",
+            boundingBox: CGRect(x: 0.10, y: 0.40, width: 0.60, height: 0.10),
+            imageParagraph: nil
+        )
+        let service = OCRService(recognitionExecutor: executor)
+        let selection = try await service.recognizeCursorParagraph(
+            in: image,
+            language: "en",
+            normalizedPoint: CGPoint(x: 0.20, y: 0.45)
+        ) { fallback }
+
+        guard case .hoveredText(let result) = selection else {
+            return XCTFail("Expected accessibility text while accurate OCR is occupied")
+        }
+        XCTAssertEqual(result, fallback)
+        XCTAssertEqual(stub.modes, [.accurate])
+        release.signal()
+        _ = try? await stalled.value
+    }
+
+    func testCursorParagraphReportsBusyWhenBothChannelsAreOccupiedAndAccessibilityIsUnavailable() async throws {
+        let started = expectation(description: "Both OCR channels started")
+        started.expectedFulfillmentCount = 2
+        let release = DispatchSemaphore(value: 0)
+        defer {
+            release.signal()
+            release.signal()
+        }
+        let stub = OCRRecognizerStub { _, _, _, _ in
+            started.fulfill()
+            _ = release.wait(timeout: .now() + 3)
+            return []
+        }
+        let executor = stub.executor(accurateTimeout: 10, fastTimeout: 10)
+        let image = try makeImage()
+        let accurate = Task {
+            try await executor.recognize(in: image, language: "en", mode: .accurate)
+        }
+        let fast = Task {
+            try await executor.recognize(in: image, language: "en", mode: .fast)
+        }
+        await fulfillment(of: [started], timeout: 2)
+
+        do {
+            _ = try await OCRService(recognitionExecutor: executor).recognizeCursorParagraph(
+                in: image,
+                language: "en",
+                normalizedPoint: .zero
+            ) { nil }
+            XCTFail("Expected both OCR channels to report busy")
+        } catch {
+            XCTAssertEqual(error as? OCRExecutionError, .busy(.fast))
+        }
+        XCTAssertEqual(stub.modes.filter { $0 == .accurate }.count, 1)
+        XCTAssertEqual(stub.modes.filter { $0 == .fast }.count, 1)
+        release.signal()
+        release.signal()
+        _ = try? await accurate.value
+        _ = try? await fast.value
+    }
+
+    func testCursorParagraphReportsTimeoutAfterAccessibilityIsUnavailable() async throws {
+        let release = DispatchSemaphore(value: 0)
+        defer {
+            release.signal()
+            release.signal()
+        }
+        let stub = OCRRecognizerStub { _, _, _, _ in
+            _ = release.wait(timeout: .now() + 3)
+            return []
+        }
+        let executor = stub.executor(accurateTimeout: 0.05, fastTimeout: 0.05)
+
+        do {
+            _ = try await OCRService(recognitionExecutor: executor).recognizeCursorParagraph(
+                in: makeImage(),
+                language: "en",
+                normalizedPoint: .zero
+            ) { nil }
+            XCTFail("Expected the fast OCR timeout")
+        } catch {
+            XCTAssertEqual(error as? OCRExecutionError, .timedOut(.fast))
+        }
+        XCTAssertEqual(stub.modes, [.accurate, .fast])
     }
 
     func testUnsupportedSourceNeverFallsBackToEnglish() async throws {

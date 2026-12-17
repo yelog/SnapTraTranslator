@@ -613,7 +613,7 @@ private enum OcrWordCandidateLoadResult: Sendable {
     case captureFailed
     case noWord(captureRect: CGRect, wordBoxes: [CGRect])
     case word(OcrWordCandidate)
-    case failed(message: String, captureRect: CGRect)
+    case failed(reason: ManualEntryReason, captureRect: CGRect)
     case cancelled
 }
 
@@ -738,6 +738,10 @@ final class AppModel: ObservableObject {
     private let overlayLayoutRefreshInterval: TimeInterval = 0.04
     private let positionThreshold: CGFloat = 10.0
     private let tapKeptOverlayMovementThreshold: CGFloat = 16.0
+    private nonisolated static let ocrLogger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "SnapTraTranslator",
+        category: "OCR"
+    )
 
     private let debugOverlayWindowController = DebugOverlayWindowController()
     private let paragraphHighlightWindowController = ParagraphHighlightWindowController()
@@ -1401,10 +1405,12 @@ final class AppModel: ObservableObject {
         hideInPlaceImageTranslation()
         cancelActiveLookupWork()
         clearParagraphSourceRegion()
-        let hoveredTextRequest = settings.sentenceTranslationPresentationMode == .overlayPanel
-            && supportsSelectedTextTranslation
-            && settings.selectedTextTranslationEnabled
-            && permissions.status.accessibility
+        let hoveredTextRequest = ParagraphAccessibilityTextPolicy.shouldRequest(
+            supportsSelectedText: supportsSelectedTextTranslation,
+            selectedTextEnabled: settings.selectedTextTranslationEnabled,
+            hasAccessibilityPermission: permissions.status.accessibility,
+            presentationMode: settings.sentenceTranslationPresentationMode
+        )
             ? SelectedTextProbeRequest.capture(mouseLocation: mouseLocation)
             : nil
         let lookupID = UUID()
@@ -1711,8 +1717,13 @@ final class AppModel: ObservableObject {
                 return .cancelled
             }
             performance?.end(.ocr, outcome: .failed)
+            let failure = OCRRecognitionFailure(error)
+            let nsError = error as NSError
+            Self.ocrLogger.error(
+                "Word OCR failed reason=\(failure.diagnosticReason, privacy: .public) domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public)"
+            )
             return .failed(
-                message: L("Text recognition failed. Please try again."),
+                reason: ManualEntryReason(recognition: failure),
                 captureRect: capture.region.rect
             )
         }
@@ -1765,11 +1776,11 @@ final class AppModel: ObservableObject {
                 readingContext: candidate.readingContext
             )
 
-        case .failed(_, let captureRect):
+        case .failed(let reason, let captureRect):
             if settings.debugShowOcrRegion {
                 debugOverlayWindowController.show(at: captureRect)
             }
-            recordWordFailure(.recognitionFailed, lookupID: request.lookupID, anchor: request.mouseLocation)
+            recordWordFailure(reason, lookupID: request.lookupID, anchor: request.mouseLocation)
 
         case .cancelled:
             return
@@ -2145,18 +2156,12 @@ final class AppModel: ObservableObject {
                 normalizedPoint: normalizedPoint
             ) {
                 guard let hoveredTextRequest,
-                      let hoveredText = await selectedTextService.hoveredStaticText(request: hoveredTextRequest),
-                      capture.region.rect.contains(hoveredText.bounds) else { return nil }
-                let origin = normalizedCursorPoint(hoveredText.bounds.origin, in: capture.region.rect)
-                return RecognizedTextLine(
-                    text: hoveredText.text,
-                    boundingBox: CGRect(
-                        origin: origin,
-                        size: CGSize(
-                            width: hoveredText.bounds.width / capture.region.rect.width,
-                            height: hoveredText.bounds.height / capture.region.rect.height
-                        )
-                    )
+                      let hoveredText = await selectedTextService.hoveredTextSelection(
+                          request: hoveredTextRequest
+                      ) else { return nil }
+                return OCRService.makeHoveredTextFallback(
+                    from: hoveredText,
+                    in: capture.region.rect
                 )
             }
             guard !Task.isCancelled, activeLookupID == lookupID else { return }
@@ -2186,6 +2191,51 @@ final class AppModel: ObservableObject {
                         lookupID: lookupID
                     )
                     return
+                }
+
+                let languagePair = resolveParagraphLanguagePair(for: text)
+                handleRecognizedSentence(text, sourceLanguage: languagePair.sourceLanguage)
+
+                let sources = settings.initialSentenceTranslationSources
+                let initialContent = makeSentenceContent(
+                    originalText: text,
+                    languagePair: languagePair,
+                    sources: sources
+                )
+                updateOverlay(state: .paragraphResult(initialContent), anchor: mouseLocation)
+
+                await performSentenceTranslations(
+                    originalText: text,
+                    languagePair: languagePair,
+                    sources: sources,
+                    lookupID: lookupID,
+                    anchor: mouseLocation
+                )
+                return
+            case .hoveredText(let fallback):
+                let text = fallback.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else {
+                    noTextUnderCursor()
+                    return
+                }
+
+                if usesImageSentenceTranslation, let paragraph = fallback.imageParagraph {
+                    let paragraphRect = screenRect(for: paragraph.boundingBox, in: capture.region.rect)
+                    setParagraphSourceRegion(paragraphRect, selectionMode: .cursorParagraph)
+                    await performImageSentenceTranslation(
+                        image: capture.image,
+                        captureRect: capture.region.rect,
+                        selection: paragraph,
+                        lookupID: lookupID
+                    )
+                    return
+                }
+
+                if !fallback.boundingBox.isEmpty {
+                    let fallbackRect = screenRect(for: fallback.boundingBox, in: capture.region.rect)
+                    setParagraphSourceRegion(fallbackRect, selectionMode: .cursorParagraph)
+                } else {
+                    clearParagraphSourceRegion()
                 }
 
                 let languagePair = resolveParagraphLanguagePair(for: text)
@@ -2247,17 +2297,23 @@ final class AppModel: ObservableObject {
             return
         } catch {
             guard !Task.isCancelled, activeLookupID == lookupID else { return }
+            let failure = OCRRecognitionFailure(error)
+            let nsError = error as NSError
+            Self.ocrLogger.error(
+                "Paragraph OCR failed reason=\(failure.diagnosticReason, privacy: .public) image=\(imageLookup, privacy: .public) domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public)"
+            )
             paragraphHighlightWindowController.hide()
             if settings.debugShowOcrRegion {
                 debugOverlayWindowController.show(at: capture.region.rect)
             }
+            let message = failure.message
             if imageLookup {
-                showImageTranslationError(L("Text recognition failed. Please try again."))
+                showImageTranslationError(message)
                 return
             }
             let content = ParagraphOverlayContent(
                 originalText: nil,
-                translationState: .failed(L("Text recognition failed. Please try again."))
+                translationState: .failed(message)
             )
             updateOverlay(state: .paragraphResult(content), anchor: mouseLocation)
         }
@@ -2352,13 +2408,23 @@ final class AppModel: ObservableObject {
             return
         } catch {
             guard !Task.isCancelled, activeLookupID == lookupID else { return }
+            let failure = OCRRecognitionFailure(error)
+            let nsError = error as NSError
+            Self.ocrLogger.error(
+                "Region OCR failed reason=\(failure.diagnosticReason, privacy: .public) domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public)"
+            )
             if let contextWord {
-                presentManualTextEntryFallback(anchor: anchor, reason: .recognitionFailed, contextWord: contextWord)
+                presentManualTextEntryFallback(
+                    anchor: anchor,
+                    reason: ManualEntryReason(recognition: failure),
+                    contextWord: contextWord
+                )
                 return
             }
+            let message = failure.message
             let content = ParagraphOverlayContent(
                 originalText: nil,
-                translationState: .failed(L("Text recognition failed. Please try again."))
+                translationState: .failed(message)
             )
             updateOverlay(state: .paragraphResult(content), anchor: anchor)
         }
@@ -3324,7 +3390,12 @@ final class AppModel: ObservableObject {
                     )
                 } catch {
                     guard !Task.isCancelled, activeLookupID == lookupID else { return }
-                    showImageTranslationError(L("Text recognition failed. Please try again."))
+                    let failure = OCRRecognitionFailure(error)
+                    let nsError = error as NSError
+                    Self.ocrLogger.error(
+                        "Image region OCR failed reason=\(failure.diagnosticReason, privacy: .public) domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public)"
+                    )
+                    showImageTranslationError(failure.message)
                     return
                 }
             }
