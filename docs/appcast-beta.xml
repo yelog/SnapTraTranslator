@@ -7,6 +7,15 @@
         <language>en</language>
         <sparkle:edPublicKey>OJo/oEqSjtmok1HYx+XgFHLq1FkUAJs8hsDms0+Uv98=</sparkle:edPublicKey>
         <item>
+            <title>Version 1.3.11-beta.12</title>
+            <pubDate>Thu, 17 Dec 2026 06:21:29 +0000</pubDate>
+            <sparkle:version>131112</sparkle:version>
+            <sparkle:shortVersionString>1.3.11-beta.12</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <description>&lt;h2&gt;SnapTra Translator 1.3.11-beta.12&lt;/h2&gt;&lt;h4&gt;Added&lt;/h4&gt;&lt;ul&gt;&lt;li&gt;Use Local image rendering to translate text over the original screenshot. Follow progress inside the selection as SnapTra groups text by column and paragraph and matches the surrounding colors.&lt;/li&gt;&lt;li&gt;Choose one enabled sentence service for local rendering. Screenshots stay on your Mac. Apple Translation keeps text local too. If you choose Magpie, SnapTra sends recognized text to your gateway automatically, and Magpie may forward it to other services.&lt;/li&gt;&lt;li&gt;Translate sentences with Magpie and search the available models for each language model service in Settings.&lt;/li&gt;&lt;li&gt;Type a single word in the translation panel to see dictionary results below the editor.&lt;/li&gt;&lt;li&gt;Follow step-by-step guidance in System Settings when granting permissions to the direct download.&lt;/li&gt;&lt;/ul&gt;&lt;h4&gt;Changed&lt;/h4&gt;&lt;ul&gt;&lt;li&gt;View Context now expands clipped sentences and list items. It automatically sends the recognized text, even a partial excerpt, to your configured translation services without a second prompt.&lt;/li&gt;&lt;li&gt;If you used “In place (document unchanged)”, SnapTra now opens the Translation Panel. To show translations over the original, choose General → Sentence Display → Image Translation and enable an image service under Service → Sentence.&lt;/li&gt;&lt;/ul&gt;</description>
+            <enclosure url="https://github.com/yelog/SnapTraTranslator/releases/download/v1.3.11-beta.12/SnapTra-Translator-1.3.11-beta.12.dmg" length="7038115" type="application/octet-stream" sparkle:edSignature="zFFDe5mp/cx3v7wxNRGaQNJ96elGX7dpYYx3+uQNQEj9qTwVRdf1SJnTY8/ETiDqH2dxZ7AH3LYrr/c0TJvSDw==" />
+        </item>
+        <item>
             <title>Version 1.3.11-beta.11</title>
             <pubDate>Mon, 14 Dec 2026 04:28:37 +0000</pubDate>
             <sparkle:version>131111</sparkle:version>
