@@ -1,78 +1,101 @@
 # SnapTra Translator
 
-[English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
+**English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
-Point at a word, tap a key, and read its meaning next to the original. Hold the same key to look up several words, or double-tap to draw a box around a sentence. SnapTra runs in the macOS menu bar and works with text in images and scanned PDFs.
+Point at a word and tap a key to see its meaning right where you’re reading. SnapTra runs in the macOS menu bar and uses on-device OCR to read words and passages even in images and scanned PDFs.
 
-> **Development version.** This guide describes the code in this repository. The first-use guide, per-upload image confirmation, on-device query switch, sentence context, source comparison and favorites may be missing from released builds. Check the release notes for the version you install before using sensitive material.
+[Mac App Store](https://apps.apple.com/app/snaptra-translator/id6757981764) · [Download from GitHub](https://github.com/yelog/SnapTraTranslator/releases) · [Changelog](CHANGELOG.md)
 
-## Choose a download
+![SnapTra looks up “sunset” and highlights it in the original sentence above its Chinese translation](docs/screenshots/lookup.gif)
 
-| Edition | What you can do | Permission for that task |
+*English to Simplified Chinese · [Word card](docs/screenshots/word.webp) · [Sentence in context](docs/screenshots/context.webp)*
+
+## Downloads and permissions
+
+Requires **macOS 14 or later**. This guide shows the development build. Features may vary by release.
+
+| Task | Edition | Permission |
 | --- | --- | --- |
-| [Mac App Store](https://apps.apple.com/app/snaptra-translator/id6757981764) | Look up words on screen and translate a region | Screen Recording for screen capture |
-| [GitHub direct download](https://github.com/yelog/SnapTraTranslator/releases) | All screen features, plus reading selected text in compatible apps | Accessibility for direct access to selections. Screen Recording for OCR |
+| Open **Type to Translate…** from the menu bar | Both | No Screen Recording or Accessibility access needed |
+| Look up a word on screen, translate a region or translate an image | Both | Screen Recording |
+| Read selected text directly from a compatible app | GitHub only | Accessibility |
 
-SnapTra requires macOS 14 or later. Apple Translation requires macOS 15 or later and installed language packs. **On a fresh install, sentence translation uses Apple on macOS 15 or later and sends text to Youdao on macOS 14.** Check your configured services after an upgrade.
+On a fresh install, **sentence translation** uses Apple Translation on macOS 15 or later and requires the relevant language packs. **On macOS 14, SnapTra sends sentences to Youdao by default.** After upgrading, check **Service → Sentence** for your current providers.
 
-## Try it while reading
+## Look up your first word
 
-1. Choose **Screen Lookup** in General and allow Screen Recording. Pick your languages. For a same-language lookup, you can use dictionary definitions alone.
-2. Point at **charge** in *Please charge the battery.* Tap **Left Control ⌃** once. The card stays open when you release the key. You can turn off automatic word pronunciation before trying it.
-3. Hold **Left Control** and move the pointer to look up nearby words. Release to dismiss. Double-tap to draw a box around a line. Automatic paragraph detection is an alternative in General.
-4. Choose **View Context** on the word card to see the word highlighted in its sentence or list item, along with an automatic translation. If only part of the text appears, choose **Select Area…** to translate the full passage. After a region translation, use **Review Original** to check for OCR errors. **Type to Translate…** in the menu bar needs no Screen Recording permission.
+In **Settings → General**, follow the prompts to allow Screen Recording. SnapTra reads words aloud by default. For a quiet start, uncheck **Word** under **Pronunciation**.
 
-The menu shows your current shortcut and enabled gestures. In General, choose Shift, Control, Option, Command or Fn. In the direct edition, select text in another app, point to the selection and press the shortcut. Optional clipboard fallback uses ⌘C if Accessibility cannot read it. **Image Translation** overlays the translation on screen without changing the document. In the direct edition, **Replace Selection with Translation (Beta)** tries to paste into an editable selection in the original app. Check the result there before retrying.
+Point at **sunset** in the sentence below and tap **Left Control ⌃** once.
 
-**Copying text from a translated image** — With local image rendering, the pointer turns into an I-beam over translated text. Drag to select text, release the mouse button, then press ⌘C to copy. You can also right-click to copy the selection, a block, or all translations. For Baidu images and plain-text fallbacks, drag to select the full translation and press ⌘C to copy it.
+> Please charge the battery before sunset.
 
-## What stays on your Mac and what can leave it
+Choose **View Context** on the word card. SnapTra highlights *sunset* in the original and translates the whole sentence. Try *charge* next. See how the sentence makes it clear that the word refers to a battery.
 
-| Action | Data handled by SnapTra |
+| Default gesture | Result |
 | --- | --- |
-| Screen lookup and OCR | SnapTra recognizes text on this Mac. Word lookup captures the area near the pointer. When you choose **View Context**, SnapTra may capture a wider area around the word to find its sentence or list item. Manual selection captures the rectangle you draw. Automatic paragraph detection can capture the full display under the pointer locally to locate the line or paragraph. |
-| View Context | Once recognition finishes, SnapTra automatically sends the resulting text, even a partial excerpt, to the first available enabled translation service or to all of them in parallel mode. The same applies when you reselect an area or submit edits. There’s no second prompt. Screenshots stay on your Mac. Check **Service → Sentence** for recipients. |
-| Dictionaries, translation and speech | The system dictionary, offline dictionaries and system voice work locally. Enabled online services receive the word, passage or text to speak. A custom model receives text at its configured endpoint. Comparing sources may send text to additional services. |
-| Sentence translation models | In **Service → Sentence**, enter a model ID or click **Choose Model…** to search the list. SnapTra requests the list from the configured service only when you open or refresh it. The request uses your configured credentials and contains no text to translate. |
-| [Magpie](https://github.com/yetone/magpie) | Start Magpie, enable it in **Service → Sentence**, then choose a model or routing group. The default gateway at `http://127.0.0.1:3425/v1` needs no key on this Mac. For a shared gateway, enter its URL and gateway key. Magpie may forward text to external providers. |
-| Image translation | Off by default. Choose **General → Sentence Display → Image Translation**, then enable one option under **Service → Sentence**. **Local image rendering** recognizes text and draws the translation in place on your Mac. It works best on solid or gradient backgrounds. With Apple Translation, both the image and text stay on this Mac. |
-| Text translation for local rendering | **Text translation** lists enabled sentence services, including Magpie, in the same order as the list above. Local rendering uses just the service you choose and its settings, regardless of sentence priority or parallel requests. If you disable it, choose another service manually. With **On-device queries only**, you must enable and select Apple Translation. |
-| What image translation sends | If you select Magpie for local rendering, SnapTra automatically sends recognized text to your configured gateway without prompting each time. The screenshot stays on your Mac. Magpie may forward text to external providers. For text services other than Apple and Magpie, review the text and destination each time. Only the text is sent after you confirm. With Baidu, check the image preview and destination before each upload. You can cancel or reselect the area. |
-| On-device queries only | In **Settings → Service**, switch this on to pause online dictionaries, translation services, custom models and image uploads. Speech uses the system voice. Translation may be unavailable without local support. Update checks and downloads can still use the network. |
-| Service speed tests | Opening settings does not start a network speed test. When you run a test, SnapTra uses the fixed sample `hello`. Tests can contact multiple providers. |
-| Lookup history and favorites | History is on by default. SnapTra stores words, counts, dates and available definitions locally. In **Service → Learning**, turn recording off, clear history or export it as TXT, Anki TSV or CSV. Favorites are saved separately by choice. Include an excerpt only if you want to save it. Use **Review 3 Words** to revisit favorites. |
+| Tap Left Control | The card stays open. Listen to the pronunciation, copy the word or save it. |
+| Hold Left Control and move the pointer | Look up one word after another. Release to dismiss. |
+| Double-tap Left Control and drag a rectangle | Translate the enclosed text. Use **Review Original** to check what OCR picked up. |
 
-The language picker includes Simplified and Traditional Chinese, English, Japanese, Korean, French, German, Spanish, Italian, Portuguese, Russian, Arabic, Thai and Vietnamese. Coverage depends on the service and language pair.
+The menu bar shows your current key and gestures. In **General**, you can switch to Shift, Option, Command or Fn. Set **Translation Range → Under Cursor** to detect the paragraph automatically on a double-tap.
 
-## Troubleshooting
+## More ways to use SnapTra
 
-- If screen lookup fails, check **System Settings → Privacy & Security → Screen Recording**. Return to SnapTra to recheck. For selected text, check the edition, Accessibility permission and support in the source app.
-- For missing Apple translations, download the languages in **System Settings → General → Language & Region → Translation Languages**.
-- If nothing happens, check the shortcut in the menu bar or choose another key. **General → Advanced → Debug OCR Region** shows the capture area.
+- **Type or paste text.** Open **Type to Translate…** from the menu bar. Enter a word for dictionary results or a sentence for translation. Press Return to submit or Shift + Return for a new line.
+- **Translate a selection.** In the GitHub edition, select text in a supported app, point at it and press the shortcut. **Clipboard Fallback** tries ⌘C if direct access fails. **Replace Selection with Translation (Beta)** attempts to paste into an editable selection. Check the original document before retrying.
+- **Save and review words.** Click the bookmark to save a word, or right-click it to include the excerpt. Choose **Review 3 Words** in the menu bar to revisit favorites. Lookup history is stored separately on your Mac by default. In **Service → Learning**, turn recording off, clear history or export it as TXT, Anki TSV or CSV.
+
+### Read and copy translations on an image
+
+Choose **General → Sentence Display → Image Translation**. Under **Service → Sentence**, enable **Local image rendering** and choose a provider under **Text translation**. Double-tap the shortcut and draw a box. SnapTra places the translation over the original without changing the document. Solid colors and gradients work best.
+
+![SnapTra displays the translation over the selected paragraphs, with part of the first sentence selected for copying](docs/screenshots/image-translation.webp)
+
+When the pointer becomes an I-beam, drag to select text, release and press ⌘C. Right-click to copy a block or all translations. With Baidu image translation or a plain-text fallback, dragging selects the entire translation.
+
+## What leaves your Mac?
+
+For local lookups, turn on **Settings → Service → On-device queries only**. SnapTra uses local dictionaries, Apple Translation and the system voice. It pauses online services, custom models and image uploads. If local support is missing, translation may be unavailable. Update checks and downloads can still use the network.
+
+- **Screen capture and OCR** run locally. SnapTra captures the area near the pointer, a wider area for context if needed, or the rectangle you draw. Automatic paragraph detection can capture the entire display under the pointer to locate the paragraph.
+- **Online dictionaries, translation and speech** receive the relevant text. **View Context** automatically sends even partial excerpts to your chosen sentence translation service. Reselecting an area or submitting edits also starts translation without a second prompt. **Compare on demand** starts with the first available provider and sends text to others when you choose them. **Request in parallel** uses all available enabled providers.
+- **Image translation** is off by default. Local rendering keeps screenshots on your Mac and uses one provider. Apple processes text locally. Magpie receives text automatically and may forward it. Other text providers require confirmation each time. With Baidu, review the image and destination before confirming each upload.
+
+[Read the privacy policy](https://snaptra.yelog.org/privacy.html)
 
 <details>
-<summary>Screenshots from an earlier version</summary>
+<summary>Translation models, Magpie and speed tests</summary>
 
-<p>
-  <img src="docs/Xnip2026-01-19_10-55-57.png" alt="Settings" width="64%" />
-</p>
-<p>
-  <img src="docs/Xnip2026-01-19_00-02-09.png" alt="Translation bubble" width="49%" />
-  <img src="docs/Xnip2026-01-19_00-06-14.png" alt="Dictionary definitions" width="49%" />
-</p>
+Under **Service → Sentence**, enter a model ID or search with **Choose Model…**. SnapTra requests the model list only when you open or refresh it. The request uses your configured credentials and includes no text to translate. A speed test uses the sample `hello` and may contact multiple providers.
+
+To use [Magpie](https://github.com/yetone/magpie), start the gateway, enable Magpie and choose a model or routing group. The default local gateway at `http://127.0.0.1:3425/v1` needs no key. For a shared gateway, enter the URL and gateway key.
+
+Local image rendering uses the provider you select regardless of sentence priority or parallel requests. If you disable that provider, choose another one. With **On-device queries only**, enable and select Apple Translation.
+
 </details>
 
-## Build and test
+<details>
+<summary>Troubleshooting</summary>
+
+- **No word card?** Check your key in the menu bar and Screen Recording access under **System Settings → Privacy & Security**. SnapTra checks again when you return. **General → Advanced → Debug OCR Region** shows the capture area.
+- **Missing part of a sentence?** Choose **Select Area…** to capture the whole sentence. If selected text is unavailable, check the edition, Accessibility permission and whether the source app supports reading selections.
+- **Apple Translation unavailable?** Install the language packs in **System Settings → General → Language & Region → Translation Languages**.
+- **Which languages are available?** The language picker includes Simplified and Traditional Chinese, English, Japanese, Korean, French, German, Spanish, Italian, Portuguese, Russian, Arabic, Thai and Vietnamese. Coverage depends on the service and language pair.
+
+</details>
+
+<details>
+<summary>Build and test from source</summary>
+
+Open `SnapTra Translator.xcodeproj` in Xcode and press ⌘R. Use the `SnapTra Translator Direct` scheme to try selected text. Debug and direct builds run outside the sandbox. The App Store Release build is sandboxed and may use a different preferences location.
 
 ```bash
-open "SnapTra Translator.xcodeproj"
 xcodebuild -project "SnapTra Translator.xcodeproj" -scheme "SnapTra Translator" -configuration Debug build
-xcodebuild -project "SnapTra Translator.xcodeproj" -scheme "SnapTra Translator" -configuration Release build
 xcodebuild -project "SnapTra Translator.xcodeproj" -scheme "SnapTra Translator" test
-xcodebuild -project "SnapTra Translator.xcodeproj" -scheme "SnapTra Translator" clean
 ```
 
-Use the `SnapTra Translator Direct` scheme to test selected text. Debug and direct builds run outside the sandbox. The App Store Release build is sandboxed and can use a different preferences location.
+</details>
 
 ## License
 
